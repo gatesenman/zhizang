@@ -15,7 +15,7 @@ import type {
   SyncPushItem,
   Tag,
 } from '@zhicang/shared';
-import { CATEGORY_ROLE_PRESETS } from '@zhicang/shared';
+import { CATEGORY_ROLE_PRESETS, canonicalCaptureUrl } from '@zhicang/shared';
 
 let db: Database.Database;
 
@@ -30,6 +30,7 @@ export function initDb(dbPath = join(app.getPath('userData'), 'zhicang.db')): Da
     db.transaction(() => {
       migrate();
       migrateUrlHashes();
+      migrateCaptureKeys();
       seed();
       migrateLegacySystemCategories();
       db.prepare("UPDATE bookmarks SET ai_state = 'pending' WHERE ai_state = 'processing'").run();
@@ -245,6 +246,19 @@ export function hashUrl(url: string): string {
   return createHash('sha1').update(normalized).digest('hex');
 }
 
+
+function migrateCaptureKeys(): void {
+  addColumnIfMissing('bookmarks', 'url_key', 'TEXT');
+  const rows = db.prepare('SELECT id, url, url_key FROM bookmarks').all() as { id: number; url: string; url_key: string | null }[];
+  const update = db.prepare('UPDATE bookmarks SET url_key = ? WHERE id = ?');
+  for (const row of rows) {
+    if (row.url_key) continue;
+    try { update.run(canonicalCaptureUrl(row.url), row.id); }
+    catch { update.run(row.url.trim(), row.id); }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_bookmarks_url_key ON bookmarks(url_key)');
+}
+
 // Refinement of the legacy hash: no distinct legacy rows can collide under the new rule.
 function migrateUrlHashes(): void {
   if (getSetting('url_hash_version') === '2') return;
@@ -429,25 +443,26 @@ export function createBookmark(input: {
   categoryId?: number | null;
   tags?: string[];
 }): Bookmark {
-  const parsed = new URL(input.url.trim());
-  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('仅支持不含用户名/密码的 HTTP / HTTPS 网页链接');
-  input = { ...input, url: input.url.trim() };
-  const urlHash = hashUrl(input.url);
+  const url = canonicalCaptureUrl(input.url);
+  input = { ...input, url };
+  const urlHash = hashUrl(url);
+  const urlKey = url;
   const tombstone = db.prepare('SELECT updated_at FROM sync_tombstones WHERE url_hash = ?').get(urlHash) as { updated_at: number } | undefined;
   const now = Math.max(Date.now(), (tombstone?.updated_at ?? 0) + 1);
-  const existing = db.prepare('SELECT id, deleted_at FROM bookmarks WHERE url_hash = ?').get(urlHash) as any;
+  const existing = db.prepare('SELECT id, deleted_at FROM bookmarks WHERE url_hash = ? OR url_key = ?').get(urlHash, urlKey) as any;
   if (existing) {
     if (existing.deleted_at) throw new Error('该网址在回收站，请先明确恢复');
     throw new Error('该网址已收藏');
   }
   const info = db
     .prepare(
-      `INSERT INTO bookmarks (url, url_hash, title, description, category_id, status, ai_state, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'active', 'pending', ?, ?)`,
+      `INSERT INTO bookmarks (url, url_hash, url_key, title, description, category_id, status, ai_state, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'active', 'pending', ?, ?)`,
     )
     .run(
       input.url,
       urlHash,
+      urlKey,
       input.title ?? input.url,
       input.description ?? '',
       input.categoryId ?? null,
@@ -464,9 +479,11 @@ export function createBookmark(input: {
 
 // 按 URL 取未删除的现有收藏（用于「该网址已收藏」时定位现有记录）
 export function getBookmarkByUrl(url: string, includeTrashed = false): Bookmark | null {
+  let canonical = url.trim();
+  try { canonical = canonicalCaptureUrl(url); } catch { /* Fall back to exact hash lookup for invalid leftover strings. */ }
   const row = db
-    .prepare('SELECT id FROM bookmarks WHERE url_hash = ?' + (includeTrashed ? '' : ' AND deleted_at IS NULL'))
-    .get(hashUrl(url)) as any;
+    .prepare('SELECT id FROM bookmarks WHERE (url_hash = ? OR url_key = ?)' + (includeTrashed ? '' : ' AND deleted_at IS NULL'))
+    .get(hashUrl(canonical), canonical) as any;
   return row ? getBookmark(row.id) : null;
 }
 
@@ -951,9 +968,13 @@ export function applyRemote(items: SyncPushItem[]): { applied: number } {
       // Older cloud clients used the legacy hash. Recompute by actual URL to avoid duplicates.
       const minimalDelete = remote.deleted === true && remote.url === '' && /^[a-f0-9]{40}$/.test(remote.urlHash);
       const it = { ...remote, urlHash: minimalDelete ? remote.urlHash : hashUrl(remote.url) };
+      let urlKey = it.url?.trim() ?? '';
+      if (!minimalDelete) {
+        try { urlKey = canonicalCaptureUrl(it.url); } catch { /* Keep a trimmed lookup key if a remote URL is unusual. */ }
+      }
       const tombstone = db.prepare('SELECT updated_at FROM sync_tombstones WHERE url_hash = ?').get(it.urlHash) as { updated_at: number } | undefined;
       if (tombstone && tombstone.updated_at >= it.updatedAt) continue;
-      const local = db.prepare('SELECT id, updated_at FROM bookmarks WHERE url_hash = ?').get(it.urlHash) as any;
+      const local = db.prepare("SELECT id, updated_at FROM bookmarks WHERE url_hash = ? OR (url_key IS NOT NULL AND url_key = ? AND length(?) > 0)").get(it.urlHash, urlKey, urlKey) as any;
       if (local && local.updated_at >= it.updatedAt) continue; // 本地更新，跳过
       if (minimalDelete) {
         if (local) db.prepare('UPDATE bookmarks SET deleted_at=?, updated_at=? WHERE id=?').run(it.updatedAt, it.updatedAt, local.id);
@@ -965,9 +986,10 @@ export function applyRemote(items: SyncPushItem[]): { applied: number } {
       const categoryId = it.categoryName ? ensureCategoryByName(it.categoryName) : null;
       if (local) {
         db.prepare(
-          `UPDATE bookmarks SET url=?, title=?, description=?, favicon=?, image=?, category_id=?, favorite=?, pinned=?, read_state=?, notes=?, status=?, deleted_at=?, updated_at=? WHERE id=?`,
+          `UPDATE bookmarks SET url=?, url_key=?, title=?, description=?, favicon=?, image=?, category_id=?, favorite=?, pinned=?, read_state=?, notes=?, status=?, deleted_at=?, updated_at=? WHERE id=?`,
         ).run(
           it.url,
+          urlKey || null,
           it.title,
           it.description,
           it.favicon ?? null,
@@ -988,12 +1010,13 @@ export function applyRemote(items: SyncPushItem[]): { applied: number } {
       } else {
         const info = db
           .prepare(
-            `INSERT INTO bookmarks (url, url_hash, title, description, favicon, image, category_id, status, ai_state, favorite, pinned, read_state, notes, deleted_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'skipped', ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO bookmarks (url, url_hash, url_key, title, description, favicon, image, category_id, status, ai_state, favorite, pinned, read_state, notes, deleted_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'skipped', ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             it.url,
             it.urlHash,
+            urlKey || null,
             it.title,
             it.description,
             it.favicon ?? null,

@@ -27,8 +27,8 @@ export function importBookmarksHtml(html: string): { imported: number; skipped: 
     }
     const title = $(el).text().trim() || url;
     const folder = $(el).closest('dl').prevAll('h3').first().text().trim();
-    const categoryId = folder ? ensureCategoryByName(folder) : null;
     try {
+      const categoryId = folder ? ensureCategoryByName(folder) : null;
       createBookmark({ url, title, categoryId });
       imported++;
     } catch {
@@ -186,8 +186,8 @@ export function importCsv(text: string): { imported: number; skipped: number } {
         ? row[tagsIdx].split(/[|,]/).map((t) => t.trim()).filter(Boolean)
         : [];
     const folder = hasHeader && folderIdx >= 0 ? row[folderIdx]?.trim() : '';
-    const categoryId = folder ? ensureCategoryByName(folder) : null;
     try {
+      const categoryId = folder ? ensureCategoryByName(folder) : null;
       createBookmark({ url, title, categoryId, tags });
       imported++;
     } catch {

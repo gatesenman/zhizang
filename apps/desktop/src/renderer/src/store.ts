@@ -49,6 +49,7 @@ interface State {
   error: string | null;
   lastSyncAt: number;
   syncing: boolean;
+  undoableTrashIds: number[] | null;
 
   init: () => Promise<void>;
   loadCategories: () => Promise<void>;
@@ -94,6 +95,7 @@ interface State {
 
   refreshSidebarCounts: () => Promise<void>;
   runSync: () => Promise<{ pushed: number; pulled: number } | null>;
+  undoLastTrash: () => Promise<boolean>;
 }
 
 function navToQuery(nav: NavKey, base: BookmarkQuery): BookmarkQuery {
@@ -149,6 +151,7 @@ export const useStore = create<State>((set, get) => ({
   error: null,
   lastSyncAt: 0,
   syncing: false,
+  undoableTrashIds: null,
 
   init: async () => {
     await Promise.all([
@@ -271,7 +274,9 @@ export const useStore = create<State>((set, get) => ({
 
   removeBookmark: async (id) => {
     await window.api.bookmarks.remove(id);
-    if (get().selectedId === id) set({ selectedId: null, selected: null });
+    const patch: Partial<State> = { undoableTrashIds: [id] };
+    if (get().selectedId === id) { patch.selectedId = null; patch.selected = null; }
+    set(patch);
     await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
   },
 
@@ -316,21 +321,23 @@ export const useStore = create<State>((set, get) => ({
     const ids = get().selectedIds;
     if (!ids.length) return;
     await window.api.bookmarks.removeMany(ids);
-    set({ selectedIds: [], selectedId: null, selected: null });
+    set({ selectedIds: [], selectedId: null, selected: null, undoableTrashIds: ids });
     await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
   },
   purgeSelected: async () => {
     const ids = get().selectedIds;
     if (!ids.length) return;
+    const leftover = (get().undoableTrashIds ?? []).filter((id) => !ids.includes(id));
     await window.api.bookmarks.purge(ids);
-    set({ selectedIds: [], selectedId: null, selected: null });
+    set({ selectedIds: [], selectedId: null, selected: null, undoableTrashIds: leftover.length ? leftover : null });
     await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
   },
   restoreSelected: async () => {
     const ids = get().selectedIds;
     if (!ids.length) return;
+    const leftover = (get().undoableTrashIds ?? []).filter((id) => !ids.includes(id));
     await window.api.bookmarks.restore(ids);
-    set({ selectedIds: [], selectedId: null, selected: null });
+    set({ selectedIds: [], selectedId: null, selected: null, undoableTrashIds: leftover.length ? leftover : null });
     await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
   },
   moveSelected: async (categoryId) => {
@@ -370,6 +377,15 @@ export const useStore = create<State>((set, get) => ({
 
   refreshSidebarCounts: async () => {
     await Promise.all([get().loadCategories(), get().loadTags(), get().loadTrashCount()]);
+  },
+
+  undoLastTrash: async () => {
+    const ids = get().undoableTrashIds;
+    if (!ids?.length) return false;
+    set({ undoableTrashIds: null });
+    await window.api.bookmarks.restore(ids);
+    await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
+    return true;
   },
 
   runSync: async () => {

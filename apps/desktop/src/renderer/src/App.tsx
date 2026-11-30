@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Input, Button, Segmented, Space, Dropdown, Tooltip, Tag, App as AntApp } from 'antd';
 import {
   PlusOutlined,
@@ -25,6 +25,8 @@ import ListToolbar from './components/ListToolbar';
 import WebPreview from './components/WebPreview';
 import { useStore } from './store';
 import { libraryPreviewState } from './library-presentation';
+import { createDebounced } from './workflow';
+import { cleanIpcError } from './util';
 import { useI18n } from './i18n';
 
 // 弹窗/面板按需懒加载：仅在打开时才加载对应代码块，缩小启动主包、加快冷启动。
@@ -93,6 +95,8 @@ export default function App(): React.ReactElement {
   const [keyword, setKeyword] = useState('');
   const queryKeyword = useStore((s) => s.query.keyword);
   useEffect(() => { setKeyword(queryKeyword ?? ''); }, [queryKeyword]);
+  const applyKeyword = useMemo(() => createDebounced((value: string) => { void useStore.getState().setQuery({ keyword: value }); }, 300), []);
+  useEffect(() => () => applyKeyword.cancel(), [applyKeyword]);
   const [linkProgress, setLinkProgress] = useState<{ checked: number; total: number } | null>(null);
 
   useEffect(() => {
@@ -164,23 +168,29 @@ export default function App(): React.ReactElement {
       yaml: window.api.io.importYaml,
       csv: window.api.io.importCsv,
     };
-    const res: any = await fnMap[kind]();
-    if (!res) return;
-    if (kind === 'yaml') message.success(t('header.importedCategories', { n: res.created }));
-    else message.success(t('header.importDone', { imported: res.imported, skipped: res.skipped }));
-    await Promise.all([loadBookmarks(), loadCategories()]);
+    try {
+      const res: any = await fnMap[kind]();
+      if (!res) return;
+      if (kind === 'yaml') message.success(t('header.importedCategories', { n: res.created }));
+      else message.success(t('header.importDone', { imported: res.imported, skipped: res.skipped }));
+      await Promise.all([loadBookmarks(), loadCategories()]);
+    } catch (e) { message.error(cleanIpcError(e)); }
   };
 
   const doExport = async (kind: 'html' | 'json'): Promise<void> => {
-    const path = await (kind === 'html' ? window.api.io.exportHtml() : window.api.io.exportJson());
-    if (path) message.success(t('header.exportedTo', { path }));
+    try {
+      const path = await (kind === 'html' ? window.api.io.exportHtml() : window.api.io.exportJson());
+      if (path) message.success(t('header.exportedTo', { path }));
+    } catch (e) { message.error(cleanIpcError(e)); }
   };
 
   const checkLinks = async (): Promise<void> => {
     message.info(t('header.checkLinksStart'));
-    const res: any = await window.api.links.checkAll();
-    await loadBookmarks();
-    message.success(t('header.checkLinksDone', { dead: res?.dead ?? 0, checked: res?.checked ?? 0 }));
+    try {
+      const res: any = await window.api.links.checkAll();
+      await loadBookmarks();
+      message.success(t('header.checkLinksDone', { dead: res?.dead ?? 0, checked: res?.checked ?? 0 }));
+    } catch (e) { message.error(cleanIpcError(e)); }
   };
 
   const dedupe = async (): Promise<void> => {
@@ -195,16 +205,20 @@ export default function App(): React.ReactElement {
       okText: t('header.merge'),
       cancelText: t('common.cancel'),
       onOk: async () => {
-        const removed: number = await window.api.dup.merge();
-        await Promise.all([loadBookmarks(), loadTrashCount()]);
-        message.success(t('header.dupMerged', { n: removed ?? 0 }));
+        try {
+          const removed: number = await window.api.dup.merge();
+          await Promise.all([loadBookmarks(), loadTrashCount()]);
+          message.success(t('header.dupMerged', { n: removed ?? 0 }));
+        } catch (e) { message.error(cleanIpcError(e)); }
       },
     });
   };
 
   const doSync = async (): Promise<void> => {
-    const r = await runSync();
-    if (r) message.success(t('header.syncDone', { pushed: r.pushed, pulled: r.pulled }));
+    try {
+      const r = await runSync();
+      if (r) message.success(t('header.syncDone', { pushed: r.pushed, pulled: r.pulled }));
+    } catch (e) { message.error(cleanIpcError(e)); }
   };
 
   if (initializing || initError) return <div className="zc-startup"><div className="zc-logo-badge">智</div><h2>{initError ? '启动失败' : '正在打开知识库…'}</h2>{initError && <><p>{initError}</p><Button onClick={() => window.location.reload()}>重新加载</Button></>}</div>;
@@ -226,9 +240,9 @@ export default function App(): React.ReactElement {
           style={{ maxWidth: 420 }}
           value={keyword}
           aria-label={lang === 'zh' ? '搜索收藏' : 'Search bookmarks'}
-          onChange={(e) => { setKeyword(e.target.value); void setQuery({ keyword: e.target.value }); }}
-          onPressEnter={() => setQuery({ keyword })}
-          onClear={() => setQuery({ keyword: '' })}
+          onChange={(e) => { setKeyword(e.target.value); applyKeyword(e.target.value); }}
+          onPressEnter={() => { applyKeyword.flush(); }}
+          onClear={() => { applyKeyword.cancel(); void setQuery({ keyword: '' }); }}
           suffix={
             <Tooltip title={t('header.cmdTip')}>
               <span

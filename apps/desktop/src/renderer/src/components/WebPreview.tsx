@@ -1,7 +1,7 @@
 import NoteEditor from './NoteEditor';
 import { bookmarkMarkdown } from '../workflow';
 import React, { useEffect, useRef, useState } from 'react';
-import { Button, Typography, Tag, Space, Tooltip, Modal, Input, Select, Spin, Segmented, Dropdown } from 'antd';
+import { Alert, Button, Typography, Tag, Space, Tooltip, Modal, Input, Select, Spin, Segmented, Dropdown } from 'antd';
 import {
   ExportOutlined,
   ReloadOutlined,
@@ -218,6 +218,11 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
         <span className="zc-addr-url" title={selected.url}>{selected.url}</span>
         {selected.hasSnapshot && <Tooltip title={t('preview.hasSnapshot')}><SaveOutlined style={{ color: '#52c41a' }} /></Tooltip>}
       </div>
+      {selected.status === 'dead' && !reader && (
+        <Alert type="warning" showIcon banner
+          message={lang === 'zh' ? '上次检查时该链接可能已失效，可以重试预览、改用阅读模式或在浏览器中打开。' : 'The last check found this link may be unreachable. Retry the preview, use reader mode, or open it in a browser.'}
+        />
+      )}
 
       <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex' }}>
         {loadingPage && !reader && (

@@ -1,5 +1,6 @@
 import http from 'http';
 import type { Bookmark } from '@zhicang/shared';
+import { extractUrls } from '@zhicang/shared';
 
 // 本地桥接服务：供浏览器插件与 MCP 复用。
 // 仅监听 127.0.0.1，默认端口 38121，避免暴露到公网。
@@ -62,13 +63,7 @@ function extractToken(req: http.IncomingMessage): string {
   return '';
 }
 
-export function extractUrls(text: string): string[] {
-  if (!text) return [];
-  const re = /https?:\/\/[^\s"'<>()]+/gi;
-  const found = text.match(re) ?? [];
-  const cleaned = found.map((u) => u.replace(/[.,;:)\]]+$/, ''));
-  return Array.from(new Set(cleaned));
-}
+export { extractUrls } from '@zhicang/shared';
 
 function send(res: http.ServerResponse, status: number, body: unknown, allowOrigin = '*'): void {
   const data = JSON.stringify(body);

@@ -1,4 +1,4 @@
-# 智藏 ZhiCang · 0.4.1 免费开源版
+# 智藏 ZhiCang · 0.4.2 免费开源版
 
 本地优先的 AI 收藏管理桌面应用，支持 Windows / macOS / Linux。**无需注册码、激活、试用期、付费解锁或设备绑定**；本地收藏不要求账号、不依赖授权服务器。
 
@@ -12,7 +12,7 @@
 
 ## 安全状态（请先阅读）
 
-十轮主线迭代之后，生产依赖审计 **0 critical / 0 high / 2 moderate**；全部开发/打包依赖 **0 critical / 0 high / 4 moderate**，不是“完全安全”。Electron45、Next16、Nest11、builder26、Vite7已迁移；NSIS上游修复逐项审查并由SHA守卫保护，Linux仍只ZIP（AppImage等待独立产物验收）。见 [当前路径/触发条件](./docs/SECURITY-DEPENDENCIES-0.4.1.md)、[十轮真实记录](./docs/ITERATION-10-ROUNDS.md) 与 [交付/人工验证指南](./docs/DELIVERY-0.4.1.md)。**未经部署加固不要直接暴露公网**。
+十轮主线迭代之后，生产依赖审计 **0 critical / 0 high / 2 moderate**；全部开发/打包依赖 **0 critical / 0 high / 4 moderate**，不是“完全安全”。Electron45、Next16、Nest11、builder26、Vite7已迁移；NSIS上游修复逐项审查并由SHA守卫保护，Linux仍只ZIP（AppImage等待独立产物验收）。见 [当前路径/触发条件](./docs/SECURITY-DEPENDENCIES-0.4.1.md)、[十轮真实记录](./docs/ITERATION-10-ROUNDS.md) 、[交付/人工验证指南](./docs/DELIVERY-0.4.1.md) 与 [0.4.2 三轮可用性迭代](./docs/ITERATION-3-ROUNDS-USABILITY.md)。**未经部署加固不要直接暴露公网**。
 
 ## 从源码运行
 

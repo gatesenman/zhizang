@@ -48,6 +48,7 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
   const trashSelected = useStore((s) => s.trashSelected);
   const purgeSelected = useStore((s) => s.purgeSelected);
   const restoreSelected = useStore((s) => s.restoreSelected);
+  const undoLastTrash = useStore((s) => s.undoLastTrash);
   const reenrichSelected = useStore((s) => s.reenrichSelected);
 
   const smartFolders = useStore((s) => s.smartFolders);
@@ -66,6 +67,19 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
     setBatchBusy(true);
     try { await task(); message.success(success); } catch (e) { message.error('操作未完成或刷新失败：' + cleanIpcError(e)); }
     finally { setBatchBusy(false); }
+  };
+  const offerUndo = (text: string): void => {
+    message.success({
+      duration: 6,
+      content: (
+        <span>
+          {text}{' '}
+          <Button type="link" size="small" onClick={() => {
+            void undoLastTrash().then((ok) => { if (ok) message.success(lang === 'zh' ? '已撤销，收藏已恢复' : 'Undone. Bookmarks were restored'); }).catch((e) => message.error(cleanIpcError(e)));
+          }}>{lang === 'zh' ? '撤销' : 'Undo'}</Button>
+        </span>
+      ),
+    });
   };
   const checkedAction = async (task: () => Promise<void>): Promise<void> => {
     try { await task(); } catch (e) { message.error(cleanIpcError(e)); throw e; }
@@ -140,7 +154,11 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
               if (key === 'star') void batch(() => favoriteSelected(true), lang === 'zh' ? '已星标所选收藏' : 'Added to favorites');
               if (key === 'read') void batch(() => readSelected('read'), lang === 'zh' ? '已标记为已读' : 'Marked as read');
               if (key === 'reenrich') void batch(reenrichSelected, lang === 'zh' ? '已加入重新分析队列' : 'Queued for analysis');
-              if (key === 'trash') void batch(trashSelected, lang === 'zh' ? '已移入回收站，可随时恢复' : 'Moved to trash');
+              if (key === 'trash') {
+                if (batchBusy) return;
+                setBatchBusy(true);
+                void trashSelected().then(() => offerUndo(lang === 'zh' ? '已移入回收站' : 'Moved to trash')).catch((e) => message.error('操作未完成或刷新失败：' + cleanIpcError(e))).finally(() => setBatchBusy(false));
+              }
             } }}><Button type="text" icon={<MoreOutlined />} aria-label={lang === 'zh' ? '更多批量操作' : 'More batch actions'} /></Dropdown>
           </Space>
         )}

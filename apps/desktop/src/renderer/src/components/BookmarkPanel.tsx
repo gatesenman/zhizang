@@ -101,7 +101,7 @@ function contextMenuItems(
 
 function useItemActions(): (key: string, b: Bookmark) => Promise<void> {
   const { message, modal } = AntApp.useApp();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const store = useStore;
   return async (key, b) => {
     const s = store.getState();
@@ -149,6 +149,18 @@ function useItemActions(): (key: string, b: Bookmark) => Promise<void> {
         return;
       } else {
         await s.removeBookmark(b.id);
+        message.success({
+          duration: 6,
+          content: (
+            <span>
+              {t('bookmark.movedToTrash')}{' '}
+              <Button type="link" size="small" onClick={() => {
+                void s.undoLastTrash().then((ok) => { if (ok) message.success(lang === 'zh' ? '已撤销，收藏已恢复' : 'Undone. Bookmarks were restored'); }).catch((e) => message.error(String((e as Error).message ?? e)));
+              }}>{lang === 'zh' ? '撤销' : 'Undo'}</Button>
+            </span>
+          ),
+        });
+        return;
       }
       message.success(t('bookmark.movedToTrash'));
     } else if (key.startsWith('move:')) {
