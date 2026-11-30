@@ -206,9 +206,26 @@ export default function App(): React.ReactElement {
       cancelText: t('common.cancel'),
       onOk: async () => {
         try {
-          const removed: number = await window.api.dup.merge();
+          const result = await window.api.dup.merge() as { merged?: number; trashedIds?: number[] } | number;
+          const removed = typeof result === 'number' ? result : (result?.merged ?? 0);
+          const trashedIds = typeof result === 'number' ? [] : (result?.trashedIds ?? []);
+          if (trashedIds.length) useStore.getState().rememberTrashUndo(trashedIds);
           await Promise.all([loadBookmarks(), loadTrashCount()]);
-          message.success(t('header.dupMerged', { n: removed ?? 0 }));
+          if (trashedIds.length) {
+            message.success({
+              duration: 6,
+              content: (
+                <span>
+                  {t('header.dupMerged', { n: removed })}{' '}
+                  <Button type="link" size="small" onClick={() => {
+                    void useStore.getState().undoLastTrash().then((ok) => { if (ok) message.success(t('header.dupUndone')); }).catch((e) => message.error(cleanIpcError(e)));
+                  }}>{t('common.undo')}</Button>
+                </span>
+              ),
+            });
+          } else {
+            message.success(t('header.dupMerged', { n: removed }));
+          }
         } catch (e) { message.error(cleanIpcError(e)); }
       },
     });

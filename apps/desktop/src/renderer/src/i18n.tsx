@@ -16,6 +16,7 @@ const STRINGS: Record<Lang, Record<string, unknown>> = {
       copy: '复制',
       reset: '重置',
       optional: '可选',
+      undo: '撤销',
     },
     header: {
       appName: '智藏 ZhiCang',
@@ -53,9 +54,10 @@ const STRINGS: Record<Lang, Record<string, unknown>> = {
       checkLinksDone: '检测完成：失效 {dead} 条 / 共 {checked} 条',
       noDup: '未发现重复收藏',
       dupTitle: '发现 {n} 组重复收藏',
-      dupContent: '合并后每组仅保留最早的一条，其余移到回收站。是否继续？',
+      dupContent: '合并后每组保留笔记、标签和星标更完整的一条，其余移到回收站，可撤销。是否继续？',
       merge: '合并',
       dupMerged: '已合并，移除 {n} 条重复项',
+      dupUndone: '已撤销合并，重复项已恢复',
       syncDone: '同步完成：上传 {pushed}，下载 {pulled}',
     },
     sidebar: {
@@ -399,6 +401,7 @@ const STRINGS: Record<Lang, Record<string, unknown>> = {
       copy: 'Copy',
       reset: 'Reset',
       optional: 'Optional',
+      undo: 'Undo',
     },
     header: {
       appName: 'ZhiCang',
@@ -436,9 +439,10 @@ const STRINGS: Record<Lang, Record<string, unknown>> = {
       checkLinksDone: 'Done: {dead} dead / {checked} checked',
       noDup: 'No duplicates found',
       dupTitle: 'Found {n} duplicate groups',
-      dupContent: 'After merging, only the earliest in each group is kept; the rest go to Trash. Continue?',
+      dupContent: 'After merging, the copy with notes, tags and stars is kept; the rest go to Trash and can be undone. Continue?',
       merge: 'Merge',
       dupMerged: 'Merged, removed {n} duplicates',
+      dupUndone: 'Merge undone. Duplicates were restored',
       syncDone: 'Sync done: {pushed} uploaded, {pulled} downloaded',
     },
     sidebar: {

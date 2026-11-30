@@ -1,5 +1,6 @@
 import NoteEditor from './NoteEditor';
 import { bookmarkMarkdown } from '../workflow';
+import { draftNotesFor } from '../note-draft';
 import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Typography, Tag, Space, Tooltip, Modal, Input, Select, Spin, Segmented, Dropdown } from 'antd';
 import {
@@ -175,7 +176,7 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
             { key: 'archive', label: t('preview.archiveTip'), disabled: archiving },
             { key: 'reenrich', label: t('preview.reenrichTip') },
           ], onClick: ({ key }) => {
-            if (key === 'copy') navigator.clipboard.writeText(bookmarkMarkdown(selected)).then(() => message.success(lang === 'zh' ? '已复制 Markdown 引用与已保存笔记' : 'Citation and saved notes copied'), () => message.error(lang === 'zh' ? '复制失败，请手动复制链接' : 'Could not copy. Please copy the link manually.'));
+            if (key === 'copy') navigator.clipboard.writeText(bookmarkMarkdown({ ...selected, notes: draftNotesFor(selected.id, selected.notes || '') })).then(() => message.success(lang === 'zh' ? '已复制 Markdown 引用与当前笔记' : 'Citation and current notes copied'), () => message.error(lang === 'zh' ? '复制失败，请手动复制链接' : 'Could not copy. Please copy the link manually.'));
             if (key === 'star') void toggleFavorite(selected);
             if (key === 'read') void toggleRead(selected);
             if (key === 'edit') openEdit();

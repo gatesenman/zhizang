@@ -810,7 +810,7 @@ export function trashCount(): number {
 
 // ---------- 重复检测 ----------
 export function findDuplicates(): { url: string; ids: number[] }[] {
-  // 同一规范化 URL（去 query/fragment/末尾斜杠）视为重复
+  // 同一规范化 URL（忽略协议、query、fragment 和尾斜杠）视为重复；非默认端口仍视为不同页面。
   const rows = db.prepare('SELECT id, url FROM bookmarks WHERE deleted_at IS NULL ORDER BY created_at ASC').all() as any[];
   const groups = new Map<string, number[]>();
   for (const r of rows) {
@@ -828,26 +828,77 @@ export function findDuplicates(): { url: string; ids: number[] }[] {
   return out;
 }
 
-function normalizeForDup(url: string): string {
+export function normalizeForDup(url: string): string {
   try {
     const u = new URL(url);
-    const p = u.pathname.replace(/\/$/, '');
-    return `${u.hostname}${p}`.toLowerCase();
+    const path = u.pathname.replace(/\/+$/, '');
+    const implicit = u.protocol === 'http:' ? '80' : u.protocol === 'https:' ? '443' : '';
+    const port = u.port && u.port !== implicit ? ':' + u.port : '';
+    return `${u.hostname.toLowerCase()}${port}${path}`;
   } catch {
     return url.trim().toLowerCase();
   }
 }
 
-// 合并重复：保留首个，其余软删除
-export function mergeDuplicates(): number {
-  const dups = findDuplicates();
-  let merged = 0;
-  for (const g of dups) {
-    const [, ...rest] = g.ids;
-    trashBookmarks(rest);
-    merged += rest.length;
+function pickDuplicateKeeper(items: Bookmark[]): Bookmark {
+  const score = (x: Bookmark): number[] => [x.notes?.trim() ? 1 : 0, x.favorite ? 1 : 0, x.pinned ? 1 : 0, x.tags?.length ?? 0];
+  return [...items].sort((a, b) => {
+    const sa = score(a), sb = score(b);
+    for (let i = 0; i < sa.length; i++) if (sa[i] !== sb[i]) return sb[i] - sa[i];
+    return a.createdAt - b.createdAt;
+  })[0];
+}
+
+function mergeNoteTexts(parts: string[]): string {
+  const out: string[] = [];
+  for (const part of parts) {
+    const text = part.trim();
+    if (!text) continue;
+    if (out.some((kept) => kept === text || kept.includes(text))) continue;
+    out.push(text);
   }
-  return merged;
+  return out.join('\n\n---\n\n');
+}
+
+function foldDuplicateInto(keeper: Bookmark, rest: Bookmark[]): UpdatablePatch {
+  const patch: UpdatablePatch = {
+    tags: [...new Set([...keeper.tags, ...rest.flatMap((b) => b.tags)])],
+    favorite: keeper.favorite || rest.some((b) => b.favorite),
+    pinned: keeper.pinned || rest.some((b) => b.pinned),
+    notes: mergeNoteTexts([keeper.notes ?? '', ...rest.map((b) => b.notes ?? '')]),
+    visitCount: (keeper.visitCount ?? 0) + rest.reduce((n, b) => n + (b.visitCount ?? 0), 0),
+  };
+  if (!keeper.categoryId) {
+    const categoryId = rest.find((b) => b.categoryId)?.categoryId;
+    if (categoryId) patch.categoryId = categoryId;
+  }
+  const title = [keeper, ...rest].map((b) => b.title?.trim()).find((t) => t && t !== keeper.url && t !== undefined);
+  if (title && (!keeper.title?.trim() || keeper.title.trim() === keeper.url)) patch.title = title;
+  if (!keeper.description?.trim()) {
+    const description = rest.map((b) => b.description?.trim()).find(Boolean);
+    if (description) patch.description = description;
+  }
+  if (keeper.readState !== 'read' && rest.some((b) => b.readState === 'read')) patch.readState = 'read';
+  if (keeper.status === 'dead' && rest.some((b) => b.status === 'active')) patch.status = 'active';
+  return patch;
+}
+
+// 合并重复：保留内容更完整的一条，其余软删除；调用方可记录 trashedIds 以便撤销。
+export function mergeDuplicates(): { merged: number; trashedIds: number[] } {
+  const dups = findDuplicates();
+  const trashedIds: number[] = [];
+  db.transaction(() => {
+    for (const g of dups) {
+      const items = g.ids.map((id) => getBookmark(id)).filter((b): b is Bookmark => !!b && !b.deletedAt);
+      if (items.length < 2) continue;
+      const keeper = pickDuplicateKeeper(items);
+      const rest = items.filter((b) => b.id !== keeper.id);
+      updateBookmark(keeper.id, foldDuplicateInto(keeper, rest));
+      trashBookmarks(rest.map((b) => b.id));
+      trashedIds.push(...rest.map((b) => b.id));
+    }
+  })();
+  return { merged: trashedIds.length, trashedIds };
 }
 
 // ---------- 快照 ----------

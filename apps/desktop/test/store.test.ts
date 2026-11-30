@@ -93,4 +93,8 @@ test('删除后可一次性撤销恢复，不会把已永久删除的记录复�
   assert.deepEqual(restored, [[8, 9]]);
   assert.equal(useStore.getState().undoableTrashIds, null);
   assert.equal(await useStore.getState().undoLastTrash(), false);
+  useStore.getState().rememberTrashUndo([11, 12]);
+  assert.deepEqual(useStore.getState().undoableTrashIds, [11, 12]);
+  useStore.getState().rememberTrashUndo([]);
+  assert.equal(useStore.getState().undoableTrashIds, null);
 });

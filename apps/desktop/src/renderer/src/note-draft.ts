@@ -11,6 +11,7 @@ interface Options {
 }
 // Kept independent of React so real SQLite integration can exercise every transition.
 export class NoteDraft {
+  readonly bookmarkId: number;
   private base: string;
   private server: string;
   private state: NoteState;
@@ -19,6 +20,7 @@ export class NoteDraft {
   private running: Promise<void> | null = null;
   private key: string;
   constructor(private options: Options) {
+    this.bookmarkId = options.bookmark.id;
     this.key = noteDraftKey(options.bookmark);
     this.base = this.server = options.bookmark.notes || '';
     this.state = { text: this.base, status: 'saved', error: '', durable: true };
@@ -74,4 +76,14 @@ export class NoteDraft {
   useSaved = (): void => { this.base = this.server; this.emit({ text: this.server, status: 'saved', error: '' }); this.persist(); };
   keepDraft = (): void => { this.base = this.server; this.emit({ status: 'pending', error: '' }); this.persist(); void this.flush(); };
   detach = (): void => { clearTimeout(this.timer); void this.flush(); };
+}
+
+const activeDrafts = new Map<number, NoteDraft>();
+export function registerActiveNoteDraft(draft: NoteDraft): () => void {
+  const id = draft.bookmarkId;
+  activeDrafts.set(id, draft);
+  return () => { if (activeDrafts.get(id) === draft) activeDrafts.delete(id); };
+}
+export function draftNotesFor(id: number, fallback = ''): string {
+  return activeDrafts.get(id)?.snapshot().text ?? fallback;
 }

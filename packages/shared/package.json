@@ -1,6 +1,6 @@
 {
   "name": "@zhicang/shared",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "main": "dist/index.js",
   "module": "dist/esm/index.js",

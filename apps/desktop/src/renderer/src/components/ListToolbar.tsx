@@ -1,7 +1,7 @@
 import dayjs from 'dayjs';
 import { cleanIpcError } from '../util';
-import { filterChips } from '../workflow';
-import React, { useState } from 'react';
+import { createDebounced, filterChips } from '../workflow';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Select, Button, Space, Dropdown, Input, DatePicker, Tag, App as AntApp } from 'antd';
 import {
   DeleteOutlined,
@@ -36,6 +36,10 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
   const pageCount = useStore((s) => s.bookmarks.length);
   const query = useStore((s) => s.query);
   const setQuery = useStore((s) => s.setQuery);
+  const [domainInput, setDomainInput] = useState(query.domain ?? '');
+  useEffect(() => { setDomainInput(query.domain ?? ''); }, [query.domain]);
+  const applyDomain = useMemo(() => createDebounced((value: string) => { void useStore.getState().setQuery({ domain: value || undefined }); }, 300), []);
+  useEffect(() => () => applyDomain.cancel(), [applyDomain]);
   const nav = useStore((s) => s.nav);
   const categories = useStore((s) => s.categories);
   const selectedIds = useStore((s) => s.selectedIds);
@@ -210,8 +214,14 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
             aria-label={t('toolbar.domainFilterPlaceholder')}
             placeholder={t('toolbar.domainFilterPlaceholder')}
             style={{ width: 180 }}
-            value={query.domain ?? ''}
-            onChange={(e) => setQuery({ domain: e.target.value || undefined })}
+            value={domainInput}
+            onChange={(e) => {
+              const value = e.target.value;
+              setDomainInput(value);
+              if (!value) { applyDomain.cancel(); void setQuery({ domain: undefined }); }
+              else applyDomain(value);
+            }}
+            onPressEnter={() => applyDomain.flush()}
           />
           <Select
             size="small"

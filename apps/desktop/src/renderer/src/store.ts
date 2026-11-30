@@ -95,6 +95,7 @@ interface State {
 
   refreshSidebarCounts: () => Promise<void>;
   runSync: () => Promise<{ pushed: number; pulled: number } | null>;
+  rememberTrashUndo: (ids: number[]) => void;
   undoLastTrash: () => Promise<boolean>;
 }
 
@@ -378,6 +379,8 @@ export const useStore = create<State>((set, get) => ({
   refreshSidebarCounts: async () => {
     await Promise.all([get().loadCategories(), get().loadTags(), get().loadTrashCount()]);
   },
+
+  rememberTrashUndo: (ids) => set({ undoableTrashIds: ids.length ? ids : null }),
 
   undoLastTrash: async () => {
     const ids = get().undoableTrashIds;

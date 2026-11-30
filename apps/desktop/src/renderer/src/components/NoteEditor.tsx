@@ -2,7 +2,7 @@ import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { Alert, Button, Input, Space, App as AntApp } from 'antd';
 import type { Bookmark } from '@zhicang/shared';
 import { useI18n } from '../i18n';
-import { NoteDraft } from '../note-draft';
+import { NoteDraft, registerActiveNoteDraft } from '../note-draft';
 import { useStore } from '../store';
 
 export default function NoteEditor({ bookmark }: { bookmark: Bookmark }): React.ReactElement {
@@ -13,6 +13,7 @@ export default function NoteEditor({ bookmark }: { bookmark: Bookmark }): React.
   const state = useSyncExternalStore(draft.subscribe, draft.snapshot);
   useEffect(() => { draft.observe(bookmark.notes || ''); }, [draft, bookmark.notes]);
   useEffect(() => { void draft.flush(); return draft.detach; }, [draft]);
+  useEffect(() => registerActiveNoteDraft(draft), [draft]);
   useEffect(() => { if (state.status === 'conflict' || state.status === 'error' || (state.text && state.status !== 'saved')) setExpanded(true); }, [state.status, state.text]);
   return <section className="zc-note-editor" aria-label={lang === 'zh' ? '我的笔记' : 'My notes'}>
     <div className="zc-note-heading"><Button className="zc-note-toggle" size="small" type="text" aria-expanded={expanded} aria-controls={`zc-note-body-${bookmark.id}`} onClick={() => setExpanded((v) => !v)}>{lang === 'zh' ? '我的笔记' : 'My notes'}<span aria-hidden="true">{expanded ? '−' : '+'}</span></Button><span role="status" aria-live="polite">{(lang === 'zh' ? { saved: '已保存', pending: '等待保存', saving: '正在保存…', error: '保存失败', conflict: '发现版本冲突' } : { saved: 'Saved', pending: 'Pending', saving: 'Saving…', error: 'Save failed', conflict: 'Version conflict' })[state.status]}</span>{expanded && <Button size="small" type="text" onClick={() => { navigator.clipboard.writeText(state.text).then(() => message.success(lang === 'zh' ? '笔记已复制' : 'Notes copied'), () => message.error(lang === 'zh' ? '复制失败，请手动选择文本复制' : 'Could not copy notes')); }}>{lang === 'zh' ? '复制' : 'Copy'}</Button>}</div>
