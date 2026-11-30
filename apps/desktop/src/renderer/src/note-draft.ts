@@ -11,6 +11,7 @@ interface Options {
 }
 // Kept independent of React so real SQLite integration can exercise every transition.
 export class NoteDraft {
+  readonly bookmarkId: number;
   private base: string;
   private server: string;
   private state: NoteState;
@@ -19,6 +20,7 @@ export class NoteDraft {
   private running: Promise<void> | null = null;
   private key: string;
   constructor(private options: Options) {
+    this.bookmarkId = options.bookmark.id;
     this.key = noteDraftKey(options.bookmark);
     this.base = this.server = options.bookmark.notes || '';
     this.state = { text: this.base, status: 'saved', error: '', durable: true };
@@ -36,7 +38,7 @@ export class NoteDraft {
   private emit(patch: Partial<NoteState>): void { this.state = { ...this.state, ...patch }; this.listeners.forEach((fn) => fn()); }
   private persist(): void {
     try {
-      if (this.state.text === this.base) this.options.storage.removeItem(this.key);
+      if (this.state.text === this.base && !this.running) this.options.storage.removeItem(this.key);
       else this.options.storage.setItem(this.key, JSON.stringify({ text: this.state.text, base: this.base }));
       this.emit({ durable: true });
     } catch { this.emit({ durable: false, error: '本机草稿保存失败，请立即保存到数据库或复制笔记' }); }
@@ -69,9 +71,19 @@ export class NoteDraft {
         } catch (e) { this.emit({ status: 'error', error: String((e as Error).message ?? e) }); this.persist(); return; }
       }
     };
-    this.running = work().finally(() => { this.running = null; }); return this.running;
+    this.running = work().finally(() => { this.running = null; this.persist(); }); return this.running;
   };
   useSaved = (): void => { this.base = this.server; this.emit({ text: this.server, status: 'saved', error: '' }); this.persist(); };
   keepDraft = (): void => { this.base = this.server; this.emit({ status: 'pending', error: '' }); this.persist(); void this.flush(); };
   detach = (): void => { clearTimeout(this.timer); void this.flush(); };
+}
+
+const activeDrafts = new Map<number, NoteDraft>();
+export function registerActiveNoteDraft(draft: NoteDraft): () => void {
+  const id = draft.bookmarkId;
+  activeDrafts.set(id, draft);
+  return () => { if (activeDrafts.get(id) === draft) activeDrafts.delete(id); };
+}
+export function draftNotesFor(id: number, fallback = ''): string {
+  return activeDrafts.get(id)?.snapshot().text ?? fallback;
 }

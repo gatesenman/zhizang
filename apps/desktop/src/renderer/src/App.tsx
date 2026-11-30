@@ -1,5 +1,5 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
-import { Input, Button, Segmented, Space, Dropdown, Badge, Tooltip, Tag, App as AntApp } from 'antd';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { Input, Button, Segmented, Space, Dropdown, Tooltip, Tag, App as AntApp } from 'antd';
 import {
   PlusOutlined,
   SettingOutlined,
@@ -10,7 +10,6 @@ import {
   SearchOutlined,
   BulbOutlined,
   RobotOutlined,
-  SafetyCertificateOutlined,
   SyncOutlined,
   BarChartOutlined,
   ToolOutlined,
@@ -18,16 +17,16 @@ import {
   LinkOutlined,
   CopyOutlined,
   DeploymentUnitOutlined,
-  CloseOutlined,
   GlobalOutlined,
 } from '@ant-design/icons';
 import Sidebar from './components/Sidebar';
 import BookmarkPanel from './components/BookmarkPanel';
 import ListToolbar from './components/ListToolbar';
 import WebPreview from './components/WebPreview';
-import LicenseGate from './components/LicenseGate';
 import { useStore } from './store';
 import { libraryPreviewState } from './library-presentation';
+import { createDebounced } from './workflow';
+import { cleanIpcError } from './util';
 import { useI18n } from './i18n';
 
 // 弹窗/面板按需懒加载：仅在打开时才加载对应代码块，缩小启动主包、加快冷启动。
@@ -52,7 +51,6 @@ export default function App(): React.ReactElement {
   const toggleDark = useStore((s) => s.toggleDark);
   const dark = useStore((s) => s.dark);
   const aiStatus = useStore((s) => s.aiStatus);
-  const license = useStore((s) => s.license);
   const applyUpdatedBookmark = useStore((s) => s.applyUpdatedBookmark);
   const setAiStatus = useStore((s) => s.setAiStatus);
   const loadBookmarks = useStore((s) => s.loadBookmarks);
@@ -74,8 +72,6 @@ export default function App(): React.ReactElement {
   const [graphOpen, setGraphOpen] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [onboardOpen, setOnboardOpen] = useState(false);
-  const [trial, setTrial] = useState(false);
-  const [trialBannerHidden, setTrialBannerHidden] = useState(false);
   const selectedId = useStore((s) => s.selectedId);
   const bookmarks = useStore((s) => s.bookmarks);
   const [collapsedPreviewId, setCollapsedPreviewId] = useState<number | null>(null);
@@ -99,10 +95,12 @@ export default function App(): React.ReactElement {
   const [keyword, setKeyword] = useState('');
   const queryKeyword = useStore((s) => s.query.keyword);
   useEffect(() => { setKeyword(queryKeyword ?? ''); }, [queryKeyword]);
+  const applyKeyword = useMemo(() => createDebounced((value: string) => { void useStore.getState().setQuery({ keyword: value }); }, 300), []);
+  useEffect(() => () => applyKeyword.cancel(), [applyKeyword]);
   const [linkProgress, setLinkProgress] = useState<{ checked: number; total: number } | null>(null);
 
   useEffect(() => {
-    init().then(async () => { setTrial((await window.api.settings.get('local_mode')) === '1'); }).catch((e) => setInitError(String(e?.message ?? e))).finally(() => setInitializing(false));
+    init().catch((e) => setInitError(String(e?.message ?? e))).finally(() => setInitializing(false));
     const offUpd = window.api.on('bookmark:updated', (b) => {
       applyUpdatedBookmark(b);
       void loadTags();
@@ -149,13 +147,12 @@ export default function App(): React.ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const entered = license.activated || trial;
   useEffect(() => {
-    if (!entered) return;
+    if (initializing || initError) return;
     window.api.settings.get('onboarded').then((v: string | null) => {
       if (v !== '1') setOnboardOpen(true);
     });
-  }, [entered]);
+  }, [initializing, initError]);
 
   // 深色模式同步到 <body>：Antd 的弹窗/抽屉/下拉/全局提示通过 portal 渲染到 body，
   // 不在 App 根节点内，需把 zc-dark 挂到 body 才能让这些浮层与全局背景一并跟随主题。
@@ -171,23 +168,29 @@ export default function App(): React.ReactElement {
       yaml: window.api.io.importYaml,
       csv: window.api.io.importCsv,
     };
-    const res: any = await fnMap[kind]();
-    if (!res) return;
-    if (kind === 'yaml') message.success(t('header.importedCategories', { n: res.created }));
-    else message.success(t('header.importDone', { imported: res.imported, skipped: res.skipped }));
-    await Promise.all([loadBookmarks(), loadCategories()]);
+    try {
+      const res: any = await fnMap[kind]();
+      if (!res) return;
+      if (kind === 'yaml') message.success(t('header.importedCategories', { n: res.created }));
+      else message.success(t('header.importDone', { imported: res.imported, skipped: res.skipped }));
+      await Promise.all([loadBookmarks(), loadCategories()]);
+    } catch (e) { message.error(cleanIpcError(e)); }
   };
 
   const doExport = async (kind: 'html' | 'json'): Promise<void> => {
-    const path = await (kind === 'html' ? window.api.io.exportHtml() : window.api.io.exportJson());
-    if (path) message.success(t('header.exportedTo', { path }));
+    try {
+      const path = await (kind === 'html' ? window.api.io.exportHtml() : window.api.io.exportJson());
+      if (path) message.success(t('header.exportedTo', { path }));
+    } catch (e) { message.error(cleanIpcError(e)); }
   };
 
   const checkLinks = async (): Promise<void> => {
     message.info(t('header.checkLinksStart'));
-    const res: any = await window.api.links.checkAll();
-    await loadBookmarks();
-    message.success(t('header.checkLinksDone', { dead: res?.dead ?? 0, checked: res?.checked ?? 0 }));
+    try {
+      const res: any = await window.api.links.checkAll();
+      await loadBookmarks();
+      message.success(t('header.checkLinksDone', { dead: res?.dead ?? 0, checked: res?.checked ?? 0 }));
+    } catch (e) { message.error(cleanIpcError(e)); }
   };
 
   const dedupe = async (): Promise<void> => {
@@ -202,27 +205,41 @@ export default function App(): React.ReactElement {
       okText: t('header.merge'),
       cancelText: t('common.cancel'),
       onOk: async () => {
-        const removed: number = await window.api.dup.merge();
-        await Promise.all([loadBookmarks(), loadTrashCount()]);
-        message.success(t('header.dupMerged', { n: removed ?? 0 }));
+        try {
+          const result = await window.api.dup.merge() as { merged?: number; trashedIds?: number[] } | number;
+          const removed = typeof result === 'number' ? result : (result?.merged ?? 0);
+          const trashedIds = typeof result === 'number' ? [] : (result?.trashedIds ?? []);
+          if (trashedIds.length) useStore.getState().rememberTrashUndo(trashedIds);
+          await Promise.all([loadBookmarks(), loadTrashCount()]);
+          if (trashedIds.length) {
+            message.success({
+              duration: 6,
+              content: (
+                <span>
+                  {t('header.dupMerged', { n: removed })}{' '}
+                  <Button type="link" size="small" onClick={() => {
+                    void useStore.getState().undoLastTrash().then((ok) => { if (ok) message.success(t('header.dupUndone')); }).catch((e) => message.error(cleanIpcError(e)));
+                  }}>{t('common.undo')}</Button>
+                </span>
+              ),
+            });
+          } else {
+            message.success(t('header.dupMerged', { n: removed }));
+          }
+        } catch (e) { message.error(cleanIpcError(e)); }
       },
     });
   };
 
   const doSync = async (): Promise<void> => {
-    if (!license.activated) {
-      message.warning(t('header.syncNeedActivate'));
-      return;
-    }
-    const r = await runSync();
-    if (r) message.success(t('header.syncDone', { pushed: r.pushed, pulled: r.pulled }));
+    try {
+      const r = await runSync();
+      if (r) message.success(t('header.syncDone', { pushed: r.pushed, pulled: r.pulled }));
+    } catch (e) { message.error(cleanIpcError(e)); }
   };
 
   if (initializing || initError) return <div className="zc-startup"><div className="zc-logo-badge">智</div><h2>{initError ? '启动失败' : '正在打开知识库…'}</h2>{initError && <><p>{initError}</p><Button onClick={() => window.location.reload()}>重新加载</Button></>}</div>;
 
-  if (!license.activated && !trial) {
-    return <LicenseGate onTrial={() => { window.api.settings.set('local_mode', '1').then(() => setTrial(true)).catch((e) => message.error(String(e))); }} />;
-  }
 
   const processing = (aiStatus.counts.processing ?? 0) + (aiStatus.counts.pending ?? 0);
 
@@ -240,9 +257,9 @@ export default function App(): React.ReactElement {
           style={{ maxWidth: 420 }}
           value={keyword}
           aria-label={lang === 'zh' ? '搜索收藏' : 'Search bookmarks'}
-          onChange={(e) => { setKeyword(e.target.value); void setQuery({ keyword: e.target.value }); }}
-          onPressEnter={() => setQuery({ keyword })}
-          onClear={() => setQuery({ keyword: '' })}
+          onChange={(e) => { setKeyword(e.target.value); applyKeyword(e.target.value); }}
+          onPressEnter={() => { applyKeyword.flush(); }}
+          onClear={() => { applyKeyword.cancel(); void setQuery({ keyword: '' }); }}
           suffix={
             <Tooltip title={t('header.cmdTip')}>
               <span
@@ -359,36 +376,10 @@ export default function App(): React.ReactElement {
               {lang === 'zh' ? 'EN' : '中'}
             </Button>
           </Tooltip>
-          <Tooltip title={license.activated ? t('header.licensedTip', { email: license.email ?? '' }) : t('header.trialTip')}>
-            <Badge dot={!license.activated} color="orange">
-              <Button aria-label={lang === 'zh' ? '授权信息' : 'License'} icon={<SafetyCertificateOutlined />} onClick={() => setSettingsOpen(true)} type={license.activated ? 'default' : 'dashed'} />
-            </Badge>
-          </Tooltip>
           <Button aria-label={lang === 'zh' ? '设置' : 'Settings'} icon={<SettingOutlined />} onClick={() => setSettingsOpen(true)} />
         </Space>
       </div>
 
-      {!license.activated && trial && !trialBannerHidden && (
-        <div
-          style={{
-            background: dark ? 'rgba(212,136,6,0.16)' : '#fffbe6',
-            borderBottom: dark ? '1px solid rgba(212,136,6,0.4)' : '1px solid #ffe58f',
-            padding: '4px 16px',
-            fontSize: 12,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-          }}
-        >
-          <SafetyCertificateOutlined style={{ color: '#d48806' }} />
-          <span>{t('header.trialBanner')}</span>
-          <span style={{ flex: 1 }} />
-          <CloseOutlined
-            onClick={() => setTrialBannerHidden(true)}
-            style={{ cursor: 'pointer', color: '#bfa23a' }}
-          />
-        </div>
-      )}
 
       <div className="zc-body">
         <Sidebar />

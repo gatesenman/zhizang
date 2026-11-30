@@ -81,3 +81,20 @@ test('连续快速收藏回到可批量整理的收件箱，而不是把列表�
   await useStore.getState().addBookmark({ url: 'https://example.test/new-capture' });
   assert.equal(useStore.getState().nav.type, 'inbox'); assert.equal(query.uncategorized, true); assert.equal(query.ids, undefined);
 });
+
+test('删除后可一次性撤销恢复，不会把已永久删除的记录复活', async () => {
+  const restored: number[][] = [];
+  window.api = { bookmarks: { removeMany: async () => {}, restore: async (ids: number[]) => { restored.push(ids); }, query: async () => ({ items: [], total: 0 }), trashCount: async () => 0 }, categories: { list: async () => [], counts: async () => ({}) }, tags: { list: async () => [], counts: async () => ({}) } } as any;
+  useStore.setState({ selectedIds: [8, 9], selectedId: 8, selected: { id: 8 }, undoableTrashIds: null, nav: { type: 'all' }, query: {} } as any);
+  await useStore.getState().trashSelected();
+  assert.deepEqual(useStore.getState().undoableTrashIds, [8, 9]);
+  assert.equal(useStore.getState().selectedId, null);
+  assert.equal(await useStore.getState().undoLastTrash(), true);
+  assert.deepEqual(restored, [[8, 9]]);
+  assert.equal(useStore.getState().undoableTrashIds, null);
+  assert.equal(await useStore.getState().undoLastTrash(), false);
+  useStore.getState().rememberTrashUndo([11, 12]);
+  assert.deepEqual(useStore.getState().undoableTrashIds, [11, 12]);
+  useStore.getState().rememberTrashUndo([]);
+  assert.equal(useStore.getState().undoableTrashIds, null);
+});

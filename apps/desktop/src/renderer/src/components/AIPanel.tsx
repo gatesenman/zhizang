@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Drawer, Input, Button, Empty, Spin, Tag, List } from 'antd';
 import { RobotOutlined, SendOutlined, LinkOutlined } from '@ant-design/icons';
 import { bookmarkMarkdown } from '../workflow';
+import { draftNotesFor } from '../note-draft';
 import { App as AntApp } from 'antd';
 import { cleanIpcError } from '../util';
 import { useStore } from '../store';
@@ -134,7 +135,7 @@ export default function AIPanel({
                 renderItem={(r, idx) => (
                   <List.Item
                     style={{ cursor: 'pointer', padding: '6px 8px', borderRadius: 8 }}
-                    actions={[<Button key="copy" size="small" onClick={() => { navigator.clipboard.writeText(bookmarkMarkdown(r)).then(() => message.success('引用已复制'), () => message.error('复制失败')); }}>复制引用</Button>]}
+                    actions={[<Button key="copy" size="small" onClick={() => { navigator.clipboard.writeText(bookmarkMarkdown({ ...r, notes: draftNotesFor(r.id, '') })).then(() => message.success('引用已复制'), () => message.error('复制失败')); }}>复制引用</Button>]}
                   >
                     <Button type="link" onClick={() => openRef(r)} style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: 12 }} title={r.url}>
                       <span style={{ color: '#7c3aed', marginRight: 6 }}>[{idx + 1}]</span>

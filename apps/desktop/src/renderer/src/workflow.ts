@@ -1,4 +1,5 @@
 import type { Bookmark, BookmarkQuery } from '@zhicang/shared';
+import { canonicalCaptureUrl } from '@zhicang/shared';
 
 export function normalizeCaptureUrl(value: string): string {
   const input = value.trim();
@@ -9,8 +10,7 @@ export function normalizeCaptureUrl(value: string): string {
   try { u = new URL(/^https?:\/\//i.test(input) ? input : 'https://' + input); } catch { throw new Error('链接格式无效，请粘贴完整网页地址'); }
   if (!['http:', 'https:'].includes(u.protocol) || !u.hostname) throw new Error('请输入有效的网页链接');
   if (u.username || u.password) throw new Error('链接中请勿包含用户名或密码');
-  // Keep path/query/fragment case and URL spelling; do not introduce slash-based duplicates.
-  return /^https?:\/\//i.test(input) ? input : 'https://' + input;
+  return canonicalCaptureUrl(input);
 }
 
 export function mergeSmartQuery(rule: BookmarkQuery, explicit: BookmarkQuery): BookmarkQuery {
@@ -48,4 +48,18 @@ export function filterChips(q: BookmarkQuery): { key: string; label: string; cle
   if (q.createdFrom != null || q.createdTo != null) chips.push({ key: 'date', label: '日期：' + (q.createdFrom ? new Date(q.createdFrom).toLocaleDateString('zh-CN') : '不限') + ' ~ ' + (q.createdTo ? new Date(q.createdTo).toLocaleDateString('zh-CN') : '不限'), clear: { createdFrom: undefined, createdTo: undefined } });
   if (q.ids) chips.push({ key: 'focus', label: '正在定位收藏 #' + q.ids.join('、'), clear: { ids: undefined } });
   return chips;
+}
+
+export function createDebounced<A extends unknown[]>(fn: (...args: A) => void, ms: number): ((...args: A) => void) & { flush: () => void; cancel: () => void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pending: A | undefined;
+  const run = (args: A): void => { pending = undefined; fn(...args); };
+  const schedule = ((...args: A) => {
+    pending = args;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { timer = undefined; if (pending) run(pending); }, ms);
+  }) as ((...args: A) => void) & { flush: () => void; cancel: () => void };
+  schedule.flush = () => { if (timer) clearTimeout(timer); timer = undefined; if (pending) run(pending); };
+  schedule.cancel = () => { if (timer) clearTimeout(timer); timer = undefined; pending = undefined; };
+  return schedule;
 }

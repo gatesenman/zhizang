@@ -3,8 +3,7 @@ import { Modal, Input, Typography, Tag } from 'antd';
 import { App as AntApp } from 'antd';
 import { useStore } from '../store';
 import { useI18n } from '../i18n';
-
-const URL_RE = /https?:\/\/[^\s"'<>()]+/gi;
+import { extractUrls } from '@zhicang/shared';
 
 export default function PasteImportModal({
   open,
@@ -20,10 +19,7 @@ export default function PasteImportModal({
   const loadBookmarks = useStore((s) => s.loadBookmarks);
   const loadTags = useStore((s) => s.loadTags);
 
-  const urls = useMemo(() => {
-    const found = (text.match(URL_RE) ?? []).map((u) => u.replace(/[.,;:)\]]+$/, ''));
-    return Array.from(new Set(found));
-  }, [text]);
+  const urls = useMemo(() => extractUrls(text), [text]);
 
   const submit = async (): Promise<void> => {
     if (!urls.length) {
@@ -37,6 +33,8 @@ export default function PasteImportModal({
       await Promise.all([loadBookmarks(), loadTags()]);
       setText('');
       onClose();
+    } catch (e) {
+      message.error(String((e as Error).message ?? e));
     } finally {
       setLoading(false);
     }

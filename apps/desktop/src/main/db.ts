@@ -1,4 +1,5 @@
 import { app } from 'electron';
+import { chmodSync } from 'node:fs';
 import { join } from 'path';
 import Database from 'better-sqlite3';
 import { createHash } from 'crypto';
@@ -14,22 +15,31 @@ import type {
   SyncPushItem,
   Tag,
 } from '@zhicang/shared';
-import { CATEGORY_ROLE_PRESETS } from '@zhicang/shared';
+import { CATEGORY_ROLE_PRESETS, canonicalCaptureUrl } from '@zhicang/shared';
 
 let db: Database.Database;
 
 export function initDb(dbPath = join(app.getPath('userData'), 'zhicang.db')): Database.Database {
   db = new Database(dbPath);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  db.function('url_hostname', { deterministic: true }, (value: unknown) => { try { return new URL(String(value)).hostname.toLowerCase(); } catch { return ''; } });
-  migrate();
-  migrateUrlHashes();
-  seed();
-  migrateLegacySystemCategories();
-  // 上次未完成（中断）的任务重新排队
-  db.prepare("UPDATE bookmarks SET ai_state = 'pending' WHERE ai_state = 'processing'").run();
-  return db;
+  try {
+    if (process.platform !== 'win32' && dbPath !== ':memory:') chmodSync(dbPath, 0o600);
+    db.pragma('journal_mode = WAL');
+    db.pragma('foreign_keys = ON');
+    db.function('url_hostname', { deterministic: true }, (value: unknown) => { try { return new URL(String(value)).hostname.toLowerCase(); } catch { return ''; } });
+    // A failed upgrade must not leave half-migrated user data or a locked handle.
+    db.transaction(() => {
+      migrate();
+      migrateUrlHashes();
+      migrateCaptureKeys();
+      seed();
+      migrateLegacySystemCategories();
+      db.prepare("UPDATE bookmarks SET ai_state = 'pending' WHERE ai_state = 'processing'").run();
+    })();
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 export function getDb(): Database.Database {
@@ -93,6 +103,11 @@ function migrate(): void {
       FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS sync_tombstones (
+      url_hash TEXT PRIMARY KEY,
+      updated_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT
@@ -146,6 +161,7 @@ function migrate(): void {
   addColumnIfMissing('bookmarks', 'snapshot', 'INTEGER DEFAULT 0');
   addColumnIfMissing('bookmarks', 'snapshot_at', 'INTEGER');
   db.exec('CREATE INDEX IF NOT EXISTS idx_bookmarks_deleted ON bookmarks(deleted_at)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_bookmarks_active_created ON bookmarks(deleted_at, pinned DESC, created_at DESC, id DESC)');
 
   migrateFts();
 }
@@ -228,6 +244,19 @@ export function hashUrl(url: string): string {
     return scheme.toLowerCase() + '//' + authority.slice(0, at + 1) + authority.slice(at + 1).toLowerCase();
   });
   return createHash('sha1').update(normalized).digest('hex');
+}
+
+
+function migrateCaptureKeys(): void {
+  addColumnIfMissing('bookmarks', 'url_key', 'TEXT');
+  const rows = db.prepare('SELECT id, url, url_key FROM bookmarks').all() as { id: number; url: string; url_key: string | null }[];
+  const update = db.prepare('UPDATE bookmarks SET url_key = ? WHERE id = ?');
+  for (const row of rows) {
+    if (row.url_key) continue;
+    try { update.run(canonicalCaptureUrl(row.url), row.id); }
+    catch { update.run(row.url.trim(), row.id); }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_bookmarks_url_key ON bookmarks(url_key)');
 }
 
 // Refinement of the legacy hash: no distinct legacy rows can collide under the new rule.
@@ -414,24 +443,26 @@ export function createBookmark(input: {
   categoryId?: number | null;
   tags?: string[];
 }): Bookmark {
-  const parsed = new URL(input.url.trim());
-  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('仅支持 HTTP / HTTPS 网页链接');
-  input = { ...input, url: input.url.trim() };
-  const now = Date.now();
-  const urlHash = hashUrl(input.url);
-  const existing = db.prepare('SELECT id, deleted_at FROM bookmarks WHERE url_hash = ?').get(urlHash) as any;
+  const url = canonicalCaptureUrl(input.url);
+  input = { ...input, url };
+  const urlHash = hashUrl(url);
+  const urlKey = url;
+  const tombstone = db.prepare('SELECT updated_at FROM sync_tombstones WHERE url_hash = ?').get(urlHash) as { updated_at: number } | undefined;
+  const now = Math.max(Date.now(), (tombstone?.updated_at ?? 0) + 1);
+  const existing = db.prepare('SELECT id, deleted_at FROM bookmarks WHERE url_hash = ? OR url_key = ?').get(urlHash, urlKey) as any;
   if (existing) {
     if (existing.deleted_at) throw new Error('该网址在回收站，请先明确恢复');
     throw new Error('该网址已收藏');
   }
   const info = db
     .prepare(
-      `INSERT INTO bookmarks (url, url_hash, title, description, category_id, status, ai_state, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'active', 'pending', ?, ?)`,
+      `INSERT INTO bookmarks (url, url_hash, url_key, title, description, category_id, status, ai_state, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'active', 'pending', ?, ?)`,
     )
     .run(
       input.url,
       urlHash,
+      urlKey,
       input.title ?? input.url,
       input.description ?? '',
       input.categoryId ?? null,
@@ -442,14 +473,17 @@ export function createBookmark(input: {
   if (input.tags?.length) setBookmarkTags(id, input.tags);
   const b = getBookmark(id)!;
   syncFts(b);
+  db.prepare('DELETE FROM sync_tombstones WHERE url_hash = ?').run(urlHash);
   return b;
 }
 
 // 按 URL 取未删除的现有收藏（用于「该网址已收藏」时定位现有记录）
 export function getBookmarkByUrl(url: string, includeTrashed = false): Bookmark | null {
+  let canonical = url.trim();
+  try { canonical = canonicalCaptureUrl(url); } catch { /* Fall back to exact hash lookup for invalid leftover strings. */ }
   const row = db
-    .prepare('SELECT id FROM bookmarks WHERE url_hash = ?' + (includeTrashed ? '' : ' AND deleted_at IS NULL'))
-    .get(hashUrl(url)) as any;
+    .prepare('SELECT id FROM bookmarks WHERE (url_hash = ? OR url_key = ?)' + (includeTrashed ? '' : ' AND deleted_at IS NULL'))
+    .get(hashUrl(canonical), canonical) as any;
   return row ? getBookmark(row.id) : null;
 }
 
@@ -527,8 +561,12 @@ export function updateBookmark(id: number, patch: UpdatablePatch): Bookmark {
 
 // 硬删除（清空回收站时用）
 export function deleteBookmark(id: number): void {
-  db.prepare('DELETE FROM bookmarks WHERE id = ?').run(id);
-  db.prepare('DELETE FROM fts_bookmarks WHERE rowid = ?').run(id);
+  db.transaction(() => {
+    const row = db.prepare('SELECT url_hash, updated_at FROM bookmarks WHERE id = ?').get(id) as { url_hash: string; updated_at: number } | undefined;
+    if (row) db.prepare('INSERT INTO sync_tombstones VALUES (?, ?) ON CONFLICT(url_hash) DO UPDATE SET updated_at=excluded.updated_at').run(row.url_hash, Math.max(Date.now(), row.updated_at + 1));
+    db.prepare('DELETE FROM bookmarks WHERE id = ?').run(id);
+    db.prepare('DELETE FROM fts_bookmarks WHERE rowid = ?').run(id);
+  })();
 }
 
 // 仅允许永久删除回收站内记录；混入正常收藏时整批拒绝。
@@ -581,9 +619,11 @@ export function moveBookmarks(ids: number[], categoryId: number | null): void {
 }
 
 export function addTagToBookmarks(ids: number[], tag: string): void {
-  const tagId = ensureTag(tag);
+  if (typeof tag !== 'string' || !tag.trim()) throw new Error('标签不能为空');
+  if (!ids.length) return;
   const now = Date.now();
   const tx = db.transaction((arr: number[]) => {
+    const tagId = ensureTag(tag);
     const link = db.prepare('INSERT OR IGNORE INTO bookmark_tags (bookmark_id, tag_id) VALUES (?, ?)');
     const touch = db.prepare('UPDATE bookmarks SET updated_at = ? WHERE id = ?');
     for (const id of arr) {
@@ -741,7 +781,7 @@ export function queryBookmarks(q: BookmarkQuery): { items: Bookmark[]; total: nu
   const limit = Number.isFinite(q.limit) ? Math.max(1, Math.min(100000, Math.floor(q.limit!))) : 50;
   const offset = Number.isFinite(q.offset) ? Math.max(0, Math.floor(q.offset!)) : 0;
   const rows = db
-    .prepare(`SELECT b.* ${from} ${whereSql} ORDER BY ${pinnedFirst}${order} LIMIT ? OFFSET ?`)
+    .prepare(`SELECT b.* ${from} ${whereSql} ORDER BY ${pinnedFirst}${order}, b.id ${q.sort === 'created_asc' || q.sort === 'title_asc' ? 'ASC' : 'DESC'} LIMIT ? OFFSET ?`)
     .all(...params, limit, offset) as any[];
   const items = rows.map((r) => mapBookmark(r, getBookmarkTags(r.id)));
   return { items, total };
@@ -770,7 +810,7 @@ export function trashCount(): number {
 
 // ---------- 重复检测 ----------
 export function findDuplicates(): { url: string; ids: number[] }[] {
-  // 同一规范化 URL（去 query/fragment/末尾斜杠）视为重复
+  // 同一规范化 URL（忽略协议、query、fragment 和尾斜杠）视为重复；非默认端口仍视为不同页面。
   const rows = db.prepare('SELECT id, url FROM bookmarks WHERE deleted_at IS NULL ORDER BY created_at ASC').all() as any[];
   const groups = new Map<string, number[]>();
   for (const r of rows) {
@@ -788,26 +828,77 @@ export function findDuplicates(): { url: string; ids: number[] }[] {
   return out;
 }
 
-function normalizeForDup(url: string): string {
+export function normalizeForDup(url: string): string {
   try {
     const u = new URL(url);
-    const p = u.pathname.replace(/\/$/, '');
-    return `${u.hostname}${p}`.toLowerCase();
+    const path = u.pathname.replace(/\/+$/, '');
+    const implicit = u.protocol === 'http:' ? '80' : u.protocol === 'https:' ? '443' : '';
+    const port = u.port && u.port !== implicit ? ':' + u.port : '';
+    return `${u.hostname.toLowerCase()}${port}${path}`;
   } catch {
     return url.trim().toLowerCase();
   }
 }
 
-// 合并重复：保留首个，其余软删除
-export function mergeDuplicates(): number {
-  const dups = findDuplicates();
-  let merged = 0;
-  for (const g of dups) {
-    const [, ...rest] = g.ids;
-    trashBookmarks(rest);
-    merged += rest.length;
+function pickDuplicateKeeper(items: Bookmark[]): Bookmark {
+  const score = (x: Bookmark): number[] => [x.notes?.trim() ? 1 : 0, x.favorite ? 1 : 0, x.pinned ? 1 : 0, x.tags?.length ?? 0];
+  return [...items].sort((a, b) => {
+    const sa = score(a), sb = score(b);
+    for (let i = 0; i < sa.length; i++) if (sa[i] !== sb[i]) return sb[i] - sa[i];
+    return a.createdAt - b.createdAt;
+  })[0];
+}
+
+function mergeNoteTexts(parts: string[]): string {
+  const out: string[] = [];
+  for (const part of parts) {
+    const text = part.trim();
+    if (!text) continue;
+    if (out.some((kept) => kept === text || kept.includes(text))) continue;
+    out.push(text);
   }
-  return merged;
+  return out.join('\n\n---\n\n');
+}
+
+function foldDuplicateInto(keeper: Bookmark, rest: Bookmark[]): UpdatablePatch {
+  const patch: UpdatablePatch = {
+    tags: [...new Set([...keeper.tags, ...rest.flatMap((b) => b.tags)])],
+    favorite: keeper.favorite || rest.some((b) => b.favorite),
+    pinned: keeper.pinned || rest.some((b) => b.pinned),
+    notes: mergeNoteTexts([keeper.notes ?? '', ...rest.map((b) => b.notes ?? '')]),
+    visitCount: (keeper.visitCount ?? 0) + rest.reduce((n, b) => n + (b.visitCount ?? 0), 0),
+  };
+  if (!keeper.categoryId) {
+    const categoryId = rest.find((b) => b.categoryId)?.categoryId;
+    if (categoryId) patch.categoryId = categoryId;
+  }
+  const title = [keeper, ...rest].map((b) => b.title?.trim()).find((t) => t && t !== keeper.url && t !== undefined);
+  if (title && (!keeper.title?.trim() || keeper.title.trim() === keeper.url)) patch.title = title;
+  if (!keeper.description?.trim()) {
+    const description = rest.map((b) => b.description?.trim()).find(Boolean);
+    if (description) patch.description = description;
+  }
+  if (keeper.readState !== 'read' && rest.some((b) => b.readState === 'read')) patch.readState = 'read';
+  if (keeper.status === 'dead' && rest.some((b) => b.status === 'active')) patch.status = 'active';
+  return patch;
+}
+
+// 合并重复：保留内容更完整的一条，其余软删除；调用方可记录 trashedIds 以便撤销。
+export function mergeDuplicates(): { merged: number; trashedIds: number[] } {
+  const dups = findDuplicates();
+  const trashedIds: number[] = [];
+  db.transaction(() => {
+    for (const g of dups) {
+      const items = g.ids.map((id) => getBookmark(id)).filter((b): b is Bookmark => !!b && !b.deletedAt);
+      if (items.length < 2) continue;
+      const keeper = pickDuplicateKeeper(items);
+      const rest = items.filter((b) => b.id !== keeper.id);
+      updateBookmark(keeper.id, foldDuplicateInto(keeper, rest));
+      trashBookmarks(rest.map((b) => b.id));
+      trashedIds.push(...rest.map((b) => b.id));
+    }
+  })();
+  return { merged: trashedIds.length, trashedIds };
 }
 
 // ---------- 快照 ----------
@@ -898,7 +989,7 @@ export function statsOverview(): StatsOverview {
 export function changedSince(since: number): SyncPushItem[] {
   const rows = db.prepare('SELECT * FROM bookmarks WHERE updated_at > ?').all(since) as any[];
   const cats = new Map(listCategories().map((c) => [c.id, c.name]));
-  return rows.map((r) => ({
+  const live: SyncPushItem[] = rows.map((r) => ({
     urlHash: r.url_hash,
     url: r.url,
     title: r.title,
@@ -915,6 +1006,9 @@ export function changedSince(since: number): SyncPushItem[] {
     deleted: !!r.deleted_at,
     updatedAt: r.updated_at,
   }));
+  const deleted = db.prepare('SELECT * FROM sync_tombstones WHERE updated_at > ?').all(since) as { url_hash: string; updated_at: number }[];
+  return live.concat(deleted.map((row) => ({ urlHash: row.url_hash, url: '', title: '', description: '', notes: '', tags: [], favorite: false,
+    pinned: false, readState: 'unread' as const, status: 'active' as const, deleted: true, updatedAt: row.updated_at })));
 }
 
 // 应用云端下发的变更（按 url_hash 做 last-write-wins）
@@ -923,15 +1017,30 @@ export function applyRemote(items: SyncPushItem[]): { applied: number } {
   const tx = db.transaction((list: SyncPushItem[]) => {
     for (const remote of list) {
       // Older cloud clients used the legacy hash. Recompute by actual URL to avoid duplicates.
-      const it = { ...remote, urlHash: hashUrl(remote.url) };
-      const local = db.prepare('SELECT id, updated_at FROM bookmarks WHERE url_hash = ?').get(it.urlHash) as any;
+      const minimalDelete = remote.deleted === true && remote.url === '' && /^[a-f0-9]{40}$/.test(remote.urlHash);
+      const it = { ...remote, urlHash: minimalDelete ? remote.urlHash : hashUrl(remote.url) };
+      let urlKey = it.url?.trim() ?? '';
+      if (!minimalDelete) {
+        try { urlKey = canonicalCaptureUrl(it.url); } catch { /* Keep a trimmed lookup key if a remote URL is unusual. */ }
+      }
+      const tombstone = db.prepare('SELECT updated_at FROM sync_tombstones WHERE url_hash = ?').get(it.urlHash) as { updated_at: number } | undefined;
+      if (tombstone && tombstone.updated_at >= it.updatedAt) continue;
+      const local = db.prepare("SELECT id, updated_at FROM bookmarks WHERE url_hash = ? OR (url_key IS NOT NULL AND url_key = ? AND length(?) > 0)").get(it.urlHash, urlKey, urlKey) as any;
       if (local && local.updated_at >= it.updatedAt) continue; // 本地更新，跳过
+      if (minimalDelete) {
+        if (local) db.prepare('UPDATE bookmarks SET deleted_at=?, updated_at=? WHERE id=?').run(it.updatedAt, it.updatedAt, local.id);
+        else db.prepare('INSERT INTO sync_tombstones VALUES (?, ?) ON CONFLICT(url_hash) DO UPDATE SET updated_at=excluded.updated_at').run(it.urlHash, it.updatedAt);
+        applied++;
+        continue;
+      }
+      db.prepare('DELETE FROM sync_tombstones WHERE url_hash = ?').run(it.urlHash);
       const categoryId = it.categoryName ? ensureCategoryByName(it.categoryName) : null;
       if (local) {
         db.prepare(
-          `UPDATE bookmarks SET url=?, title=?, description=?, favicon=?, image=?, category_id=?, favorite=?, pinned=?, read_state=?, notes=?, status=?, deleted_at=?, updated_at=? WHERE id=?`,
+          `UPDATE bookmarks SET url=?, url_key=?, title=?, description=?, favicon=?, image=?, category_id=?, favorite=?, pinned=?, read_state=?, notes=?, status=?, deleted_at=?, updated_at=? WHERE id=?`,
         ).run(
           it.url,
+          urlKey || null,
           it.title,
           it.description,
           it.favicon ?? null,
@@ -952,12 +1061,13 @@ export function applyRemote(items: SyncPushItem[]): { applied: number } {
       } else {
         const info = db
           .prepare(
-            `INSERT INTO bookmarks (url, url_hash, title, description, favicon, image, category_id, status, ai_state, favorite, pinned, read_state, notes, deleted_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'skipped', ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO bookmarks (url, url_hash, url_key, title, description, favicon, image, category_id, status, ai_state, favorite, pinned, read_state, notes, deleted_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'skipped', ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             it.url,
             it.urlHash,
+            urlKey || null,
             it.title,
             it.description,
             it.favicon ?? null,

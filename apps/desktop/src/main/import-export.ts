@@ -27,8 +27,8 @@ export function importBookmarksHtml(html: string): { imported: number; skipped: 
     }
     const title = $(el).text().trim() || url;
     const folder = $(el).closest('dl').prevAll('h3').first().text().trim();
-    const categoryId = folder ? ensureCategoryByName(folder) : null;
     try {
+      const categoryId = folder ? ensureCategoryByName(folder) : null;
       createBookmark({ url, title, categoryId });
       imported++;
     } catch {
@@ -123,6 +123,8 @@ export function importJson(text: string): { imported: number; skipped: number } 
             notes: typeof item.notes === 'string' ? item.notes : '',
             favorite: item.favorite === true, pinned: item.pinned === true,
             readState: item.readState === 'read' ? 'read' : 'unread',
+            status: ['active', 'dead', 'archived'].includes(item.status) ? item.status : 'active',
+            visitedAt: Number.isSafeInteger(item.visitedAt) && item.visitedAt > 0 ? item.visitedAt : null,
             contentExcerpt: typeof item.contentExcerpt === 'string' ? item.contentExcerpt : '',
             visitCount: Number.isSafeInteger(item.visitCount) && item.visitCount >= 0 ? item.visitCount : 0,
           });
@@ -184,8 +186,8 @@ export function importCsv(text: string): { imported: number; skipped: number } {
         ? row[tagsIdx].split(/[|,]/).map((t) => t.trim()).filter(Boolean)
         : [];
     const folder = hasHeader && folderIdx >= 0 ? row[folderIdx]?.trim() : '';
-    const categoryId = folder ? ensureCategoryByName(folder) : null;
     try {
+      const categoryId = folder ? ensureCategoryByName(folder) : null;
       createBookmark({ url, title, categoryId, tags });
       imported++;
     } catch {
@@ -222,6 +224,7 @@ function parseCsv(text: string): string[][] {
       row = [];
     } else field += c;
   }
+  if (inQuotes) throw new Error('CSV 引号未闭合，未导入任何数据');
   if (field.length || row.length) {
     row.push(field);
     if (row.some((f) => f.length)) rows.push(row);

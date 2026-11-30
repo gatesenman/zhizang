@@ -1,7 +1,8 @@
 import NoteEditor from './NoteEditor';
 import { bookmarkMarkdown } from '../workflow';
+import { draftNotesFor } from '../note-draft';
 import React, { useEffect, useRef, useState } from 'react';
-import { Button, Typography, Tag, Space, Tooltip, Modal, Input, Select, Spin, Segmented, Dropdown } from 'antd';
+import { Alert, Button, Typography, Tag, Space, Tooltip, Modal, Input, Select, Spin, Segmented, Dropdown } from 'antd';
 import {
   ExportOutlined,
   ReloadOutlined,
@@ -175,7 +176,7 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
             { key: 'archive', label: t('preview.archiveTip'), disabled: archiving },
             { key: 'reenrich', label: t('preview.reenrichTip') },
           ], onClick: ({ key }) => {
-            if (key === 'copy') navigator.clipboard.writeText(bookmarkMarkdown(selected)).then(() => message.success(lang === 'zh' ? '已复制 Markdown 引用与已保存笔记' : 'Citation and saved notes copied'), () => message.error(lang === 'zh' ? '复制失败，请手动复制链接' : 'Could not copy. Please copy the link manually.'));
+            if (key === 'copy') navigator.clipboard.writeText(bookmarkMarkdown({ ...selected, notes: draftNotesFor(selected.id, selected.notes || '') })).then(() => message.success(lang === 'zh' ? '已复制 Markdown 引用与当前笔记' : 'Citation and current notes copied'), () => message.error(lang === 'zh' ? '复制失败，请手动复制链接' : 'Could not copy. Please copy the link manually.'));
             if (key === 'star') void toggleFavorite(selected);
             if (key === 'read') void toggleRead(selected);
             if (key === 'edit') openEdit();
@@ -218,6 +219,11 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
         <span className="zc-addr-url" title={selected.url}>{selected.url}</span>
         {selected.hasSnapshot && <Tooltip title={t('preview.hasSnapshot')}><SaveOutlined style={{ color: '#52c41a' }} /></Tooltip>}
       </div>
+      {selected.status === 'dead' && !reader && (
+        <Alert type="warning" showIcon banner
+          message={lang === 'zh' ? '上次检查时该链接可能已失效，可以重试预览、改用阅读模式或在浏览器中打开。' : 'The last check found this link may be unreachable. Retry the preview, use reader mode, or open it in a browser.'}
+        />
+      )}
 
       <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex' }}>
         {loadingPage && !reader && (
@@ -247,7 +253,7 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
                 sandbox=""
                 referrerPolicy="no-referrer"
                 style={{ flex: 1, border: 0, width: '100%', background: readerTheme === 'dark' ? '#1a1a2e' : readerTheme === 'warm' ? '#faf5eb' : '#fff' }}
-                srcDoc={`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline';"><style>body{max-width:780px;margin:auto;padding:28px;font:15px/1.85 system-ui,sans-serif;overflow-wrap:anywhere;background:${readerTheme === 'dark' ? '#1a1a2e' : readerTheme === 'warm' ? '#faf5eb' : '#fff'};color:${readerTheme === 'dark' ? '#e0e0e0' : '#242c3d'}}img,video,table{max-width:100%;height:auto}pre{white-space:pre-wrap}h1{font-size:24px;line-height:1.4}a{color:#8175df}</style></head><body><h1>${reader.title.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!))}</h1>${reader.html}</body></html>`}
+                srcDoc={`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline';"><style>body{max-width:780px;margin:auto;padding:28px;font:15px/1.85 system-ui,sans-serif;overflow-wrap:anywhere;background:${readerTheme === 'dark' ? '#1a1a2e' : readerTheme === 'warm' ? '#faf5eb' : '#fff'};color:${readerTheme === 'dark' ? '#e0e0e0' : '#242c3d'}}img,video,table{max-width:100%;height:auto}pre{white-space:pre-wrap}h1{font-size:24px;line-height:1.4}a{color:#8175df}</style></head><body><h1>${reader.title.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!))}</h1>${reader.html}</body></html>`}
               />
             </div>
         ) : loadError ? (
