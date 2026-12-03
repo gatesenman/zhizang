@@ -17,3 +17,8 @@ test('extractTokenFromHeader accepts case-insensitive Bearer and extra whitespac
   assert.equal(extractTokenFromHeader('Basic abc'), null);
 });
 
+test('stripIpcErrorPrefix peels the Error invoking remote method prefix', () => {
+  const ipc = "Error invoking remote method 'bookmarks:create': 该网址已收藏";
+  assert.equal(stripIpcErrorPrefix(ipc), '该网址已收藏');
+});
+

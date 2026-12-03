@@ -1,5 +1,6 @@
 // 渲染层通用工具
 import { getLang, translate, type Lang } from './i18n';
+import { stripIpcErrorPrefix } from './ipc-error';
 
 const TAG_COLORS = [
   '#f5222d',
@@ -59,8 +60,7 @@ export function faviconCandidates(stored: string | null | undefined, url: string
 export function cleanIpcError(e: any): string {
   const fallback = translate(getLang(), 'error.generic');
   const raw = String(e?.message ?? e ?? fallback);
-  const m = raw.match(/Error:\s*([^]*)$/);
-  const msg = (m ? m[1] : raw).trim();
+  const msg = stripIpcErrorPrefix(raw);
   return msg || fallback;
 }
 
