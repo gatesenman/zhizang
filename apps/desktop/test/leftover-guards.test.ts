@@ -10,3 +10,10 @@ test('canonicalEmail trims and lowercases so register/login share one key', () =
   assert.equal(canonicalEmail('user@x.com'), 'user@x.com');
 });
 
+test('extractTokenFromHeader accepts case-insensitive Bearer and extra whitespace', () => {
+  assert.equal(extractTokenFromHeader('Bearer abc.def'), 'abc.def');
+  assert.equal(extractTokenFromHeader('bearer abc.def'), 'abc.def');
+  assert.equal(extractTokenFromHeader('BEARER    abc.def'), 'abc.def');
+  assert.equal(extractTokenFromHeader('Basic abc'), null);
+});
+

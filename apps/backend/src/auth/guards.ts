@@ -9,16 +9,14 @@ import {
 import type { Request } from 'express';
 import { AuthService } from './auth.service';
 import type { User } from '../db/entities';
+import { extractTokenFromHeader } from './extract-token';
 
 interface AuthedRequest extends Request {
   user?: User;
 }
 
 function extractToken(req: Request): string | null {
-  const header = req.headers['authorization'];
-  if (!header || Array.isArray(header)) return null;
-  const [type, token] = header.split(' ');
-  return type === 'Bearer' && token ? token : null;
+  return extractTokenFromHeader(req.headers['authorization']);
 }
 
 @Injectable()
