@@ -1,0 +1,12 @@
+import { test } from 'bun:test';
+import assert from 'node:assert/strict';
+import { canonicalEmail } from '../../backend/src/auth/canonical-email';
+import { extractTokenFromHeader } from '../../backend/src/auth/extract-token';
+import { stripIpcErrorPrefix } from '../src/renderer/src/ipc-error';
+import { tokenize, cosineDense } from '../src/main/graph-math';
+
+test('canonicalEmail trims and lowercases so register/login share one key', () => {
+  assert.equal(canonicalEmail('  Admin@Example.COM '), 'admin@example.com');
+  assert.equal(canonicalEmail('user@x.com'), 'user@x.com');
+});
+
