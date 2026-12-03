@@ -31,3 +31,10 @@ test('tokenize only builds CJK bigrams from adjacent characters', () => {
   assert.ok(tokenize('中文').includes('中文'));
 });
 
+test('cosineDense returns 0 when vector lengths differ', () => {
+  const a = new Float32Array([1, 0]);
+  const b = new Float32Array([1, 0, 100]);
+  assert.equal(cosineDense(a, b), 0);
+  const same = cosineDense(new Float32Array([1, 0]), new Float32Array([1, 0]));
+  assert.ok(Math.abs(same - 1) < 1e-6);
+});
