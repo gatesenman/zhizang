@@ -22,3 +22,12 @@ test('stripIpcErrorPrefix peels the Error invoking remote method prefix', () => 
   assert.equal(stripIpcErrorPrefix(ipc), '该网址已收藏');
 });
 
+test('tokenize only builds CJK bigrams from adjacent characters', () => {
+  const toks = tokenize('中foo文');
+  assert.ok(toks.includes('中'));
+  assert.ok(toks.includes('文'));
+  assert.ok(toks.includes('foo'));
+  assert.equal(toks.includes('中文'), false);
+  assert.ok(tokenize('中文').includes('中文'));
+});
+

@@ -56,21 +56,8 @@ export function docText(d: {
     .join('\n');
 }
 
-// 分词：拉丁词（>=2）+ CJK 字符 unigram & bigram
-export function tokenize(text: string): string[] {
-  const lower = (text || '').toLowerCase();
-  const tokens: string[] = [];
-  const latin = lower.match(/[a-z0-9]{2,}/g);
-  if (latin) tokens.push(...latin);
-  const cjk = lower.match(/[\u4e00-\u9fff]/g);
-  if (cjk) {
-    for (let i = 0; i < cjk.length; i++) {
-      tokens.push(cjk[i]);
-      if (i + 1 < cjk.length) tokens.push(cjk[i] + cjk[i + 1]);
-    }
-  }
-  return tokens;
-}
+import { tokenize, cosineDense } from './graph-math';
+export { tokenize, cosineDense } from './graph-math';
 
 type SparseVec = Map<string, number>;
 
@@ -118,20 +105,6 @@ export function cosineSparse(a: SparseVec, b: SparseVec): number {
   return dot;
 }
 
-export function cosineDense(a: Float32Array, b: Float32Array): number {
-  const n = Math.min(a.length, b.length);
-  let dot = 0;
-  let na = 0;
-  let nb = 0;
-  for (let i = 0; i < n; i++) {
-    dot += a[i] * b[i];
-    na += a[i] * a[i];
-    nb += b[i] * b[i];
-  }
-  return dot / (Math.sqrt(na) * Math.sqrt(nb) || 1);
-}
-
-// ---------- API 嵌入（OpenAI 兼容 /embeddings） ----------
 export async function apiEmbed(texts: string[], cfg: LlmConfig, model: string): Promise<Float32Array[]> {
   const base = (cfg.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
   const res = await netFetch(`${base}/embeddings`, {
