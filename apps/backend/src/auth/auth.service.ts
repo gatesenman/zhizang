@@ -5,6 +5,7 @@ import { Repository } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
 import { User } from '../db/entities';
 import { SettingsService } from '../settings/settings.service';
+import { canonicalEmail } from './canonical-email';
 
 @Injectable()
 export class AuthService {
@@ -35,11 +36,11 @@ export class AuthService {
     if (!(await this.settings.getBool('login.allowRegister'))) {
       throw new BadRequestException('当前未开放注册');
     }
-    const exists = await this.users.findOne({ where: { email } });
+    const exists = await this.users.findOne({ where: { email: canonicalEmail(email) } });
     if (exists) throw new BadRequestException('邮箱已注册');
     const count = await this.users.count();
     const user = this.users.create({
-      email,
+      email: canonicalEmail(email),
       passwordHash: await bcrypt.hash(password, 10),
       role: this.isAdminEmail(email, count) ? 'admin' : 'user',
     });
@@ -48,7 +49,7 @@ export class AuthService {
   }
 
   async login(email: string, password: string) {
-    const user = await this.users.findOne({ where: { email } });
+    const user = await this.users.findOne({ where: { email: canonicalEmail(email) } });
     if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
       throw new UnauthorizedException('邮箱或密码错误');
     }
