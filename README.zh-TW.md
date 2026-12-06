@@ -2,11 +2,11 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · **繁體中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Português](README.pt.md) · [Русский](README.ru.md)
 
-> **2026-11 · 0.3.0 主線優化交付**：收藏→整理→找回→閱讀→復用已實現並經隔離Linux桌面/真Chrome擴展驗收，63項測試及真實本地模型鏈路有證據。Windows Setup/Portable與源碼/擴展採用0.3.0新文件名；安裝器另提供四分卷+校驗CMD。先看 [Windows使用說明](./Windows使用說明.md)、[主線優化與驗收說明](./主線優化與驗收說明.md)、[源碼運行說明](./交付說明.md)。未籤名、Windows實機及線上商業服務未驗收。
+> **2026-11 · 0.3.0 主線優化交付**：收藏→整理→找回→閱讀→復用已實現並經隔離Linux桌面/真Chrome擴展驗收，63項測試及真實本地模型鏈路有證據。Windows Setup/Portable與源碼/擴展採用0.3.0新文件名；安裝器另提供四分卷+校驗CMD。先看 [Windows使用說明](./Windows使用说明.md)、[主線優化與驗收說明](./主线优化与验收说明.md)、[源碼運行說明](./交付说明.md)。未籤名、Windows實機及線上商業服務未驗收。
 
 **最新發行版:** [v0.4.3-preview.1](https://github.com/gatesenman/zhizang/releases/tag/v0.4.3-preview.1) (預先發行)
 
-> **2026-11 · 0.3.0 主線優化交付**：收藏→整理→找回→閱讀→復用已實現並經隔離Linux桌面/真Chrome擴展驗收，63項測試及真實本地模型鏈路有證據。Windows Setup/Portable與源碼/擴展採用0.3.0新文件名；安裝器另提供四分卷+校驗CMD。先看 [Windows使用說明](./Windows使用說明.md)、[主線優化與驗收說明](./主線優化與驗收說明.md)、[源碼運行說明](./交付說明.md)。未籤名、Windows實機及線上商業服務未驗收。
+> **2026-11 · 0.3.0 主線優化交付**：收藏→整理→找回→閱讀→復用已實現並經隔離Linux桌面/真Chrome擴展驗收，63項測試及真實本地模型鏈路有證據。Windows Setup/Portable與源碼/擴展採用0.3.0新文件名；安裝器另提供四分卷+校驗CMD。先看 [Windows使用說明](./Windows使用说明.md)、[主線優化與驗收說明](./主线优化与验收说明.md)、[源碼運行說明](./交付说明.md)。未籤名、Windows實機及線上商業服務未驗收。
 
 ## 介面截圖
 
