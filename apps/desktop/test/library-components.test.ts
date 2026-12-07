@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { App as AntApp } from 'antd';
+
+const require = createRequire(import.meta.url);
 
 // Deliberately controlled renderer state, not an end-to-end database fixture.
 const memory = new Map<string, string>();

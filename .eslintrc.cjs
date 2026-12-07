@@ -45,6 +45,13 @@ module.exports = {
   },
   overrides: [
     {
+      // Desktop unit tests intentionally use createRequire for live module patching.
+      files: ['apps/desktop/test/**/*.{ts,tsx,js,cjs}'],
+      rules: {
+        '@typescript-eslint/no-var-requires': 'off',
+      },
+    },
+    {
       // 渲染层（React）：守住 Hooks 规则
       files: ['**/*.tsx', 'apps/desktop/src/renderer/**/*.ts'],
       plugins: ['react', 'react-hooks'],
