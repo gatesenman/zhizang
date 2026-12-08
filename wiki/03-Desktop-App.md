@@ -164,11 +164,13 @@ apps/desktop/src/
 
 ## 深色模式（主题）
 
-深色由 `store.dark` 控制，标题栏 `BulbOutlined` 切换，状态持久化。两层协同保证全界面（含浮层）一致：
+主题支持浅色、深色、跟随系统三种模式。设置 → 通用可切换模式；标题栏 / 原生菜单的深色切换会切到当前有效主题的显式相反模式，命令面板也可直接选择跟随系统。`store.dark` 是由 `themeMode` 与 `systemDark` 解析出的当前有效主题。
 
-- **Antd 组件**：`main.tsx` 的 `Root` 据 `dark` 切换 `ConfigProvider` 的 `algorithm`（`darkAlgorithm`/`defaultAlgorithm`）+ `theme.ts` 的 `darkTheme`，覆盖所有 antd 组件的背景/文字/边框。
-- **自定义布局与浮层**：`App.tsx` 用副作用把 `zc-dark` 类挂到 `document.body`（而非仅 App 根节点）。因为 Modal/Drawer/Dropdown/message 等经 portal 渲染到 `body` 之外的 App 子树，只有挂在 `body` 上，`styles.css` 里 `.zc-dark …` 规则才能同时命中页面内容与这些浮层。
-- `styles.css` 的 `.zc-dark` 段为自定义容器（侧栏 / 列表面板 / 预览区 / 卡片 / 导航项 / 试用横幅 / 地址栏 / 激活页渐变等）补齐暗色背景与文字，修复此前「白底 + 浅色文字」不可读的问题。新增自定义浅色样式时，须同步补 `.zc-dark` 覆盖。
+- `zc-theme` 保存 `light` / `dark` / `system`；无有效值时从旧 `zc-dark` 迁移（`1`→深色、`0`→浅色），否则默认跟随系统。主进程 settings 同步保存 `ui_theme`，并继续写入有效主题 `ui_dark` 以兼容旧版本。
+- App 订阅 `matchMedia('(prefers-color-scheme: dark)')`，跟随系统时立即响应操作系统主题变化。主进程启动时先从 `ui_theme`（或旧 `ui_dark`）设置 `nativeTheme.themeSource`，再创建窗口；渲染层经 `window:setChrome(lang, dark, mode)` 同步语言、模式和窗口底色。
+- **Antd 组件**：`main.tsx` 的 `Root` 据有效 `dark` 切换 `ConfigProvider` 的 `algorithm`（`darkAlgorithm`/`defaultAlgorithm`）与 `theme.ts` 的 `darkTheme` tokens。
+- **自定义布局与浮层**：`App.tsx` 把 `zc-dark` 类挂到 `document.body`，使 Modal/Drawer/Dropdown/message 等 portal 浮层同步主题。基础表面、文字、边框、悬停、占位、阴影和警告色使用 `styles.css` 中的 `--zc-*` 变量；新增样式应使用这些变量，不要依赖硬编码浅色或补写 `.zc-dark` 覆盖。内嵌网页预览加载时使用主题表面色。
+- 相关源码：`renderer/src/theme.ts`、`renderer/src/store.ts`、`renderer/src/App.tsx`、`renderer/src/styles.css`、`renderer/src/components/{SettingsView,CommandPalette,WebPreview}.tsx`、`main/index.ts`、`preload/index.ts`。测试：`test/theme.test.ts`。
 
 ## 知识图谱 / 语义检索引擎
 
@@ -206,7 +208,7 @@ apps/desktop/src/
 - 主窗口在 Windows / Linux 上无边框（`frame: false`），macOS 用 `titleBarStyle: 'hiddenInset'` 保留红绿灯。渲染层的 `.zc-header` 即标题栏与拖拽区（`-webkit-app-region: drag`，其中的按钮 / 输入框逐个 `no-drag`），包含菜单按钮、Logo、搜索框、视图切换、新增、导入导出；非 macOS 末尾是 `components/WindowControls.tsx` 画的最小化 / 最大化 / 关闭。标题栏跟随应用主题。
 - 应用菜单结构定义在 `main/menu.ts`（纯数据，`buildMenu(lang, isMac)`，中英文两套标签）：文件、编辑、视图、工具、帮助。`index.ts` 的 `installMenu()` 转成原生菜单；菜单项点击后向渲染层发 `menu:command`，`App.tsx` 的 `menuActions` 表执行对应功能（帮助 → 使用文档由主进程直接打开）。无边框窗口没有菜单栏，标题栏最左的菜单按钮通过 `window:popupMenu` 弹出同一份原生菜单，快捷键始终生效。
 - 快捷键由 `renderer/src/shortcuts.ts` 集中定义；完整清单、列表键操作与上下文菜单见下方「键盘操作与上下文菜单（#14）」。N / K / B 等渲染层快捷键在可编辑区域内放行。
-- 新增 IPC：`window:minimize` / `window:toggleMaximize` / `window:close` / `window:isMaximized` / `window:popupMenu(x, y)` / `window:setChrome(lang, dark)`（语言或主题变化时重建菜单、更新窗口底色，并记入 settings 的 `ui_lang` / `ui_dark` 供下次启动使用）；事件 `window:maximized`、`menu:command`。preload 暴露为 `window.api.win.*` 与 `window.api.platform`。
+- 新增 IPC：`window:minimize` / `window:toggleMaximize` / `window:close` / `window:isMaximized` / `window:popupMenu(x, y)` / `window:setChrome(lang, dark, mode)`（语言或主题变化时重建菜单、设置 `nativeTheme.themeSource`、更新窗口底色，并记入 settings 的 `ui_lang` / `ui_dark` / `ui_theme` 供下次启动使用）；事件 `window:maximized`、`menu:command`。preload 暴露为 `window.api.win.*` 与 `window.api.platform`。
 - 原次工具栏里的深色、语言按钮移入「视图」菜单。
 - 相关源码：`main/menu.ts`、`main/index.ts`、`preload/index.ts`、`components/WindowControls.tsx`、`App.tsx`、`styles.css`。测试：`test/menu.test.ts`。
 

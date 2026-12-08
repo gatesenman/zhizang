@@ -153,7 +153,7 @@ export default function AIPanel({
           </div>
         )}
       </div>
-      <div style={{ borderTop: '1px solid rgba(0,0,0,0.06)', padding: 12, display: 'flex', gap: 8 }}>
+      <div style={{ borderTop: '1px solid var(--zc-line)', padding: 12, display: 'flex', gap: 8 }}>
         <Input.TextArea
           value={q}
           onChange={(e) => setQ(e.target.value)}
