@@ -35,9 +35,10 @@ sequenceDiagram
 | 函数 | 作用 |
 | --- | --- |
 | `fetchSiteMeta(url)` | 抓取页面，用 cheerio 解析标题 / 描述 / favicon / og:image / 正文摘要 |
-| `checkLink(url)` | 链接探活，返回 HTTP 状态码（用于失效检测） |
+| `checkLink(url)` | 链接探活，返回 HTTP 状态码（用于失效检测）；HEAD 不被支持回退 GET 时拿到状态码即取消响应体 |
 | `fetchReadable(url)` | 抓取可读正文（阅读模式） |
 | `fetchArchive(url, ...)` | 完整静态化存档：内联样式与图片为 data URI，断网可读 |
+| `readTextCapped(res, maxBytes)` | 流式读取响应体，最多 5MB 即停止并取消连接；`fetchSiteMeta` / `fetchReadable` 用它替代 `res.text()`，防止超大页面占满主进程内存 |
 | `aiChat(messages, cfg)` | 通用 LLM 对话封装（OpenAI 兼容 `chat/completions`） |
 | `aiEnrich(meta, dict, cfg)` | 让 LLM 输出结构化 `{description, tags, suggestedCategory}` |
 

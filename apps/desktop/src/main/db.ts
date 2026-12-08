@@ -17,10 +17,31 @@ import type {
 import { CATEGORY_ROLE_PRESETS } from '@zhicang/shared';
 
 let db: Database.Database;
+// 预编译语句缓存：热点路径（列表、富化、导入）反复执行相同 SQL，避免每次重新编译。
+// 只缓存静态 SQL；拼接了可变数量占位符的动态 SQL 走 db.prepare，防止缓存无界增长。
+let stmtCache = new Map<string, Database.Statement>();
+function prep(text: string): Database.Statement {
+  let s = stmtCache.get(text);
+  if (!s) {
+    s = db.prepare(text);
+    stmtCache.set(text, s);
+  }
+  return s;
+}
+
+// 库内容版本号：任何写入都会让 total_changes() 增长，供语义检索等只读缓存判断是否过期。
+let dbGeneration = 0;
+export function dataVersion(): string {
+  return `${dbGeneration}#${(prep('SELECT total_changes() AS c').get() as { c: number }).c}`;
+}
 
 export function initDb(dbPath = join(app.getPath('userData'), 'zhicang.db')): Database.Database {
   db = new Database(dbPath);
+  stmtCache = new Map();
+  dbGeneration++;
   db.pragma('journal_mode = WAL');
+  // WAL 下 NORMAL 仍保证库不损坏（仅断电时可能丢最后一次提交），写入明显更快。
+  db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = ON');
   db.function('url_hostname', { deterministic: true }, (value: unknown) => { try { return new URL(String(value)).hostname.toLowerCase(); } catch { return ''; } });
   migrate();
@@ -28,7 +49,7 @@ export function initDb(dbPath = join(app.getPath('userData'), 'zhicang.db')): Da
   seed();
   migrateLegacySystemCategories();
   // 上次未完成（中断）的任务重新排队
-  db.prepare("UPDATE bookmarks SET ai_state = 'pending' WHERE ai_state = 'processing'").run();
+  prep("UPDATE bookmarks SET ai_state = 'pending' WHERE ai_state = 'processing'").run();
   return db;
 }
 
@@ -146,6 +167,12 @@ function migrate(): void {
   addColumnIfMissing('bookmarks', 'snapshot', 'INTEGER DEFAULT 0');
   addColumnIfMissing('bookmarks', 'snapshot_at', 'INTEGER');
   db.exec('CREATE INDEX IF NOT EXISTS idx_bookmarks_deleted ON bookmarks(deleted_at)');
+  // 标签筛选 / 标签计数按 tag_id 反查；主键 (bookmark_id, tag_id) 无法覆盖这一方向。
+  db.exec('CREATE INDEX IF NOT EXISTS idx_bookmark_tags_tag ON bookmark_tags(tag_id)');
+  // 默认列表（未删除 + 置顶优先 + 最新在前）直接按索引顺序取前 N 条，免全表排序。
+  db.exec('CREATE INDEX IF NOT EXISTS idx_bookmarks_list ON bookmarks(deleted_at, pinned DESC, created_at DESC)');
+  // 增量同步按 updated_at 取变更。
+  db.exec('CREATE INDEX IF NOT EXISTS idx_bookmarks_updated ON bookmarks(updated_at)');
 
   migrateFts();
 }
@@ -166,24 +193,25 @@ function migrateFts(): void {
 
   const created = !row || needsRebuild;
   if (created) {
-    const rows = db.prepare('SELECT id FROM bookmarks').all() as { id: number }[];
-    for (const r of rows) {
-      const b = getBookmark(r.id);
-      if (b) {
-        db.prepare(
-          `INSERT INTO fts_bookmarks (rowid, title, description, content_excerpt, url, tags)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-        ).run(b.id, b.title, b.description, b.contentExcerpt ?? '', b.url, b.tags.join(' '));
-      }
-    }
+    // 一条语句整库回填，并包在事务里：老库升级时不再逐条读取 + 逐条提交。
+    db.transaction(() => {
+      db.exec(`
+        INSERT INTO fts_bookmarks (rowid, title, description, content_excerpt, url, tags)
+        SELECT b.id, b.title, b.description, COALESCE(b.content_excerpt, ''), b.url,
+          COALESCE((SELECT group_concat(name, ' ') FROM (
+            SELECT t.name AS name FROM tags t JOIN bookmark_tags bt ON bt.tag_id = t.id
+            WHERE bt.bookmark_id = b.id ORDER BY t.name)), '')
+        FROM bookmarks b
+      `);
+    })();
   }
 }
 
 function seed(): void {
-  const count = db.prepare('SELECT COUNT(*) AS c FROM categories').get() as { c: number };
+  const count = prep('SELECT COUNT(*) AS c FROM categories').get() as { c: number };
   if (count.c === 0) {
     const now = Date.now();
-    const insert = db.prepare(
+    const insert = prep(
       `INSERT INTO categories (parent_id, name, icon, color, sort, is_system, created_at)
        VALUES (?, ?, ?, ?, ?, 1, ?)`,
     );
@@ -201,9 +229,9 @@ function migrateLegacySystemCategories(): void {
   const now = Date.now();
   const tx = db.transaction(() => {
     for (const r of rows) {
-      db.prepare('UPDATE categories SET parent_id = NULL WHERE parent_id = ?').run(r.id);
-      db.prepare('UPDATE bookmarks SET category_id = NULL, updated_at = ? WHERE category_id = ?').run(now, r.id);
-      db.prepare('DELETE FROM categories WHERE id = ?').run(r.id);
+      prep('UPDATE categories SET parent_id = NULL WHERE parent_id = ?').run(r.id);
+      prep('UPDATE bookmarks SET category_id = NULL, updated_at = ? WHERE category_id = ?').run(now, r.id);
+      prep('DELETE FROM categories WHERE id = ?').run(r.id);
     }
   });
   tx();
@@ -212,7 +240,7 @@ function migrateLegacySystemCategories(): void {
 // 收集某分类的「自身 + 所有子孙」id（广度优先），用于按子树聚合查询收藏。
 function categorySubtreeIds(id: number): number[] {
   const ids = [id];
-  const childStmt = db.prepare('SELECT id FROM categories WHERE parent_id = ?');
+  const childStmt = prep('SELECT id FROM categories WHERE parent_id = ?');
   for (let i = 0; i < ids.length; i++) {
     for (const k of childStmt.all(ids[i]) as { id: number }[]) {
       if (!ids.includes(k.id)) ids.push(k.id);
@@ -234,8 +262,8 @@ export function hashUrl(url: string): string {
 function migrateUrlHashes(): void {
   if (getSetting('url_hash_version') === '2') return;
   db.transaction(() => {
-    const rows = db.prepare('SELECT id, url FROM bookmarks').all() as { id: number; url: string }[];
-    const update = db.prepare('UPDATE bookmarks SET url_hash = ? WHERE id = ?');
+    const rows = prep('SELECT id, url FROM bookmarks').all() as { id: number; url: string }[];
+    const update = prep('UPDATE bookmarks SET url_hash = ? WHERE id = ?');
     for (const row of rows) update.run(hashUrl(row.url), row.id);
     setSetting('url_hash_version', '2');
   })();
@@ -243,7 +271,7 @@ function migrateUrlHashes(): void {
 
 // ---------- Categories ----------
 export function listCategories(): Category[] {
-  const rows = db.prepare('SELECT * FROM categories ORDER BY sort, id').all() as any[];
+  const rows = prep('SELECT * FROM categories ORDER BY sort, id').all() as any[];
   return rows.map(mapCategory);
 }
 
@@ -257,9 +285,9 @@ export function categoryCounts(): Record<number, number> {
     .all() as any[];
   const out: Record<number, number> = {};
   for (const r of rows) out[r.cid] = r.c;
-  const uncategorized = db.prepare('SELECT id FROM categories WHERE is_system = 1 ORDER BY id LIMIT 1').get() as { id: number } | undefined;
+  const uncategorized = prep('SELECT id FROM categories WHERE is_system = 1 ORDER BY id LIMIT 1').get() as { id: number } | undefined;
   if (uncategorized) {
-    const { c } = db.prepare('SELECT COUNT(*) AS c FROM bookmarks WHERE deleted_at IS NULL AND category_id IS NULL').get() as { c: number };
+    const { c } = prep('SELECT COUNT(*) AS c FROM bookmarks WHERE deleted_at IS NULL AND category_id IS NULL').get() as { c: number };
     out[uncategorized.id] = (out[uncategorized.id] ?? 0) + c;
   }
   return out;
@@ -267,31 +295,31 @@ export function categoryCounts(): Record<number, number> {
 
 export function createCategory(name: string, parentId: number | null, color?: string): Category {
   const now = Date.now();
-  const maxSort = db.prepare('SELECT COALESCE(MAX(sort), 0) AS m FROM categories').get() as { m: number };
+  const maxSort = prep('SELECT COALESCE(MAX(sort), 0) AS m FROM categories').get() as { m: number };
   const info = db
     .prepare(
       `INSERT INTO categories (parent_id, name, icon, color, sort, is_system, created_at)
        VALUES (?, ?, 'folder', ?, ?, 0, ?)`,
     )
     .run(parentId, name, color ?? '#1677ff', maxSort.m + 1, now);
-  return mapCategory(db.prepare('SELECT * FROM categories WHERE id = ?').get(info.lastInsertRowid));
+  return mapCategory(prep('SELECT * FROM categories WHERE id = ?').get(info.lastInsertRowid));
 }
 
 export function renameCategory(id: number, name: string): void {
-  db.prepare('UPDATE categories SET name = ? WHERE id = ?').run(name, id);
+  prep('UPDATE categories SET name = ? WHERE id = ?').run(name, id);
 }
 
 // 删除分类：其下收藏与子目录「上提到上级」（顶级则归为未分类），再删除该分类，避免悬空。
 export function deleteCategory(id: number): void {
-  const row = db.prepare('SELECT is_system, parent_id FROM categories WHERE id = ?').get(id) as any;
+  const row = prep('SELECT is_system, parent_id FROM categories WHERE id = ?').get(id) as any;
   if (!row) return;
   if (row.is_system) throw new Error('系统默认分类不可删除');
   const parentId = (row.parent_id ?? null) as number | null;
   const now = Date.now();
   const tx = db.transaction(() => {
-    db.prepare('UPDATE categories SET parent_id = ? WHERE parent_id = ?').run(parentId, id);
-    db.prepare('UPDATE bookmarks SET category_id = ?, updated_at = ? WHERE category_id = ?').run(parentId, now, id);
-    db.prepare('DELETE FROM categories WHERE id = ?').run(id);
+    prep('UPDATE categories SET parent_id = ? WHERE parent_id = ?').run(parentId, id);
+    prep('UPDATE bookmarks SET category_id = ?, updated_at = ? WHERE category_id = ?').run(parentId, now, id);
+    prep('DELETE FROM categories WHERE id = ?').run(id);
   });
   tx();
 }
@@ -299,20 +327,20 @@ export function deleteCategory(id: number): void {
 // 移动分类：改父级并重排序
 export function moveCategory(id: number, parentId: number | null, sort: number): void {
   if (parentId != null && categorySubtreeIds(id).includes(parentId)) throw new Error('不能移动到自身或子分类');
-  db.prepare('UPDATE categories SET parent_id = ?, sort = ? WHERE id = ?').run(parentId, sort, id);
+  prep('UPDATE categories SET parent_id = ?, sort = ? WHERE id = ?').run(parentId, sort, id);
 }
 
 // 按一组 id 顺序重排分类
 export function reorderCategories(orderedIds: number[]): void {
   const tx = db.transaction((ids: number[]) => {
-    const stmt = db.prepare('UPDATE categories SET sort = ? WHERE id = ?');
+    const stmt = prep('UPDATE categories SET sort = ? WHERE id = ?');
     ids.forEach((id, i) => stmt.run(i, id));
   });
   tx(orderedIds);
 }
 
 export function ensureCategoryByName(name: string): number {
-  const existing = db.prepare('SELECT id FROM categories WHERE name = ?').get(name) as any;
+  const existing = prep('SELECT id FROM categories WHERE name = ?').get(name) as any;
   if (existing) return existing.id;
   return createCategory(name, null).id;
 }
@@ -333,7 +361,7 @@ export function applyCategoryTree(nodes: CategoryNode[], parentId: number | null
     const walk = (arr: CategoryNode[], parent: number | null): void => {
       for (const node of arr) {
         if (!node?.name) continue;
-        const before = db.prepare('SELECT id FROM categories WHERE name = ? AND parent_id IS ?').get(node.name, parent) as any;
+        const before = prep('SELECT id FROM categories WHERE name = ? AND parent_id IS ?').get(node.name, parent) as any;
         const id = ensureCategoryUnder(node.name, parent, node.color);
         if (!before) created++;
         if (node.children?.length) walk(node.children, id);
@@ -354,7 +382,7 @@ export function seedRolePreset(roleId: string): { created: number } {
 
 // ---------- Tags ----------
 export function listTags(): Tag[] {
-  const rows = db.prepare('SELECT * FROM tags ORDER BY name').all() as any[];
+  const rows = prep('SELECT * FROM tags ORDER BY name').all() as any[];
   return rows.map((r) => ({ id: r.id, name: r.name, color: r.color, isActive: !!r.is_active }));
 }
 
@@ -374,15 +402,15 @@ export function tagCounts(): Record<string, number> {
 
 function ensureTag(name: string): number {
   const t = name.trim();
-  const existing = db.prepare('SELECT id FROM tags WHERE name = ?').get(t) as any;
+  const existing = prep('SELECT id FROM tags WHERE name = ?').get(t) as any;
   if (existing) return existing.id;
-  const info = db.prepare('INSERT INTO tags (name, is_active) VALUES (?, 1)').run(t);
+  const info = prep('INSERT INTO tags (name, is_active) VALUES (?, 1)').run(t);
   return Number(info.lastInsertRowid);
 }
 
 function setBookmarkTags(bookmarkId: number, tags: string[]): void {
-  db.prepare('DELETE FROM bookmark_tags WHERE bookmark_id = ?').run(bookmarkId);
-  const link = db.prepare('INSERT OR IGNORE INTO bookmark_tags (bookmark_id, tag_id) VALUES (?, ?)');
+  prep('DELETE FROM bookmark_tags WHERE bookmark_id = ?').run(bookmarkId);
+  const link = prep('INSERT OR IGNORE INTO bookmark_tags (bookmark_id, tag_id) VALUES (?, ?)');
   for (const name of tags) {
     if (!name?.trim()) continue;
     link.run(bookmarkId, ensureTag(name));
@@ -390,22 +418,47 @@ function setBookmarkTags(bookmarkId: number, tags: string[]): void {
 }
 
 function getBookmarkTags(bookmarkId: number): string[] {
-  const rows = db
-    .prepare(
-      `SELECT t.name FROM tags t JOIN bookmark_tags bt ON bt.tag_id = t.id WHERE bt.bookmark_id = ? ORDER BY t.name`,
-    )
-    .all(bookmarkId) as any[];
+  const rows = prep(
+    `SELECT t.name FROM tags t JOIN bookmark_tags bt ON bt.tag_id = t.id WHERE bt.bookmark_id = ? ORDER BY t.name`,
+  ).all(bookmarkId) as any[];
   return rows.map((r) => r.name);
+}
+
+// 批量取标签：一页 / 整库只查一次（按 SQLite 变量上限分块），替代逐条查询的 N+1。
+const TAG_BATCH = 500;
+function tagsByBookmark(ids: number[]): Map<number, string[]> {
+  const out = new Map<number, string[]>();
+  for (let i = 0; i < ids.length; i += TAG_BATCH) {
+    const chunk = ids.slice(i, i + TAG_BATCH);
+    // 整块时 SQL 固定可复用缓存；不足一块的尾部占位符数量可变，不进缓存。
+    const query = `SELECT bt.bookmark_id AS id, t.name AS name FROM bookmark_tags bt JOIN tags t ON t.id = bt.tag_id
+       WHERE bt.bookmark_id IN (${chunk.map(() => '?').join(',')}) ORDER BY t.name`;
+    const rows = (chunk.length === TAG_BATCH ? prep(query) : db.prepare(query)).all(...chunk) as { id: number; name: string }[];
+    for (const r of rows) {
+      const list = out.get(r.id);
+      if (list) list.push(r.name);
+      else out.set(r.id, [r.name]);
+    }
+  }
+  return out;
+}
+
+function mapBookmarks(rows: any[]): Bookmark[] {
+  const tags = tagsByBookmark(rows.map((r) => r.id));
+  return rows.map((r) => mapBookmark(r, tags.get(r.id) ?? []));
 }
 
 // ---------- Bookmarks ----------
 function syncFts(b: Bookmark): void {
-  db.prepare('DELETE FROM fts_bookmarks WHERE rowid = ?').run(b.id);
-  db.prepare(
+  prep('DELETE FROM fts_bookmarks WHERE rowid = ?').run(b.id);
+  prep(
     `INSERT INTO fts_bookmarks (rowid, title, description, content_excerpt, url, tags)
      VALUES (?, ?, ?, ?, ?, ?)`,
   ).run(b.id, b.title, b.description, b.contentExcerpt ?? '', b.url, b.tags.join(' '));
 }
+
+// 只有这些字段进入全文索引；其余字段（星标、已读、AI 状态、探活结果等）变更无需重建索引。
+const FTS_FIELDS = ['title', 'description', 'contentExcerpt', 'tags'] as const;
 
 export function createBookmark(input: {
   url: string;
@@ -419,13 +472,12 @@ export function createBookmark(input: {
   input = { ...input, url: input.url.trim() };
   const now = Date.now();
   const urlHash = hashUrl(input.url);
-  const existing = db.prepare('SELECT id, deleted_at FROM bookmarks WHERE url_hash = ?').get(urlHash) as any;
+  const existing = prep('SELECT id, deleted_at FROM bookmarks WHERE url_hash = ?').get(urlHash) as any;
   if (existing) {
     if (existing.deleted_at) throw new Error('该网址在回收站，请先明确恢复');
     throw new Error('该网址已收藏');
   }
-  const info = db
-    .prepare(
+  const info = prep(
       `INSERT INTO bookmarks (url, url_hash, title, description, category_id, status, ai_state, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, 'active', 'pending', ?, ?)`,
     )
@@ -447,14 +499,13 @@ export function createBookmark(input: {
 
 // 按 URL 取未删除的现有收藏（用于「该网址已收藏」时定位现有记录）
 export function getBookmarkByUrl(url: string, includeTrashed = false): Bookmark | null {
-  const row = db
-    .prepare('SELECT id FROM bookmarks WHERE url_hash = ?' + (includeTrashed ? '' : ' AND deleted_at IS NULL'))
+  const row = prep('SELECT id FROM bookmarks WHERE url_hash = ?' + (includeTrashed ? '' : ' AND deleted_at IS NULL'))
     .get(hashUrl(url)) as any;
   return row ? getBookmark(row.id) : null;
 }
 
 export function getBookmark(id: number): Bookmark | null {
-  const row = db.prepare('SELECT * FROM bookmarks WHERE id = ?').get(id) as any;
+  const row = prep('SELECT * FROM bookmarks WHERE id = ?').get(id) as any;
   if (!row) return null;
   return mapBookmark(row, getBookmarkTags(id));
 }
@@ -521,14 +572,14 @@ export function updateBookmark(id: number, patch: UpdatablePatch): Bookmark {
   }
   if (patch.tags) setBookmarkTags(id, patch.tags);
   const b = getBookmark(id)!;
-  syncFts(b);
+  if (FTS_FIELDS.some((k) => (patch as any)[k] !== undefined)) syncFts(b);
   return b;
 }
 
 // 硬删除（清空回收站时用）
 export function deleteBookmark(id: number): void {
-  db.prepare('DELETE FROM bookmarks WHERE id = ?').run(id);
-  db.prepare('DELETE FROM fts_bookmarks WHERE rowid = ?').run(id);
+  prep('DELETE FROM bookmarks WHERE id = ?').run(id);
+  prep('DELETE FROM fts_bookmarks WHERE rowid = ?').run(id);
 }
 
 // 仅允许永久删除回收站内记录；混入正常收藏时整批拒绝。
@@ -546,7 +597,7 @@ export function purgeTrashedBookmarks(ids: number[]): void {
 export function trashBookmarks(ids: number[]): void {
   const now = Date.now();
   const tx = db.transaction((arr: number[]) => {
-    const stmt = db.prepare("UPDATE bookmarks SET deleted_at = ?, updated_at = ?, ai_state = CASE WHEN ai_state IN ('pending', 'processing') THEN 'skipped' ELSE ai_state END WHERE id = ?");
+    const stmt = prep("UPDATE bookmarks SET deleted_at = ?, updated_at = ?, ai_state = CASE WHEN ai_state IN ('pending', 'processing') THEN 'skipped' ELSE ai_state END WHERE id = ?");
     for (const id of arr) stmt.run(now, now, id);
   });
   tx(ids);
@@ -555,14 +606,14 @@ export function trashBookmarks(ids: number[]): void {
 export function restoreBookmarks(ids: number[]): void {
   const now = Date.now();
   const tx = db.transaction((arr: number[]) => {
-    const stmt = db.prepare('UPDATE bookmarks SET deleted_at = NULL, updated_at = ? WHERE id = ?');
+    const stmt = prep('UPDATE bookmarks SET deleted_at = NULL, updated_at = ? WHERE id = ?');
     for (const id of arr) stmt.run(now, id);
   });
   tx(ids);
 }
 
 export function emptyTrash(): number {
-  const rows = db.prepare('SELECT id FROM bookmarks WHERE deleted_at IS NOT NULL').all() as { id: number }[];
+  const rows = prep('SELECT id FROM bookmarks WHERE deleted_at IS NOT NULL').all() as { id: number }[];
   const tx = db.transaction(() => {
     for (const r of rows) deleteBookmark(r.id);
   });
@@ -574,7 +625,7 @@ export function emptyTrash(): number {
 export function moveBookmarks(ids: number[], categoryId: number | null): void {
   const now = Date.now();
   const tx = db.transaction((arr: number[]) => {
-    const stmt = db.prepare('UPDATE bookmarks SET category_id = ?, updated_at = ? WHERE id = ?');
+    const stmt = prep('UPDATE bookmarks SET category_id = ?, updated_at = ? WHERE id = ?');
     for (const id of arr) stmt.run(categoryId, now, id);
   });
   tx(ids);
@@ -584,8 +635,8 @@ export function addTagToBookmarks(ids: number[], tag: string): void {
   const tagId = ensureTag(tag);
   const now = Date.now();
   const tx = db.transaction((arr: number[]) => {
-    const link = db.prepare('INSERT OR IGNORE INTO bookmark_tags (bookmark_id, tag_id) VALUES (?, ?)');
-    const touch = db.prepare('UPDATE bookmarks SET updated_at = ? WHERE id = ?');
+    const link = prep('INSERT OR IGNORE INTO bookmark_tags (bookmark_id, tag_id) VALUES (?, ?)');
+    const touch = prep('UPDATE bookmarks SET updated_at = ? WHERE id = ?');
     for (const id of arr) {
       link.run(id, tagId);
       touch.run(now, id);
@@ -599,7 +650,7 @@ export function addTagToBookmarks(ids: number[], tag: string): void {
 export function setFavoriteMany(ids: number[], favorite: boolean): void {
   const now = Date.now();
   const tx = db.transaction((arr: number[]) => {
-    const stmt = db.prepare('UPDATE bookmarks SET favorite = ?, updated_at = ? WHERE id = ?');
+    const stmt = prep('UPDATE bookmarks SET favorite = ?, updated_at = ? WHERE id = ?');
     for (const id of arr) stmt.run(favorite ? 1 : 0, now, id);
   });
   tx(ids);
@@ -608,7 +659,7 @@ export function setFavoriteMany(ids: number[], favorite: boolean): void {
 export function setReadStateMany(ids: number[], readState: ReadState): void {
   const now = Date.now();
   const tx = db.transaction((arr: number[]) => {
-    const stmt = db.prepare('UPDATE bookmarks SET read_state = ?, updated_at = ? WHERE id = ?');
+    const stmt = prep('UPDATE bookmarks SET read_state = ?, updated_at = ? WHERE id = ?');
     for (const id of arr) stmt.run(readState, now, id);
   });
   tx(ids);
@@ -617,10 +668,10 @@ export function setReadStateMany(ids: number[], readState: ReadState): void {
 // 记录一次访问
 export function recordVisit(id: number): void {
   const now = Date.now();
-  db.prepare(
+  prep(
     'UPDATE bookmarks SET visited_at = ?, visit_count = COALESCE(visit_count,0) + 1, read_state = ?, updated_at = ? WHERE id = ?',
   ).run(now, 'read', now, id);
-  db.prepare('INSERT INTO visits (bookmark_id, visited_at) VALUES (?, ?)').run(id, now);
+  prep('INSERT INTO visits (bookmark_id, visited_at) VALUES (?, ?)').run(id, now);
 }
 
 function buildWhere(q: BookmarkQuery): { from: string; where: string[]; params: any[] } {
@@ -650,7 +701,7 @@ function buildWhere(q: BookmarkQuery): { from: string; where: string[]; params: 
   if (q.categoryId != null) {
     // 点击分类显示「自身 + 所有子孙」的收藏，与侧栏聚合计数一致
     const ids = categorySubtreeIds(q.categoryId);
-    const category = db.prepare('SELECT is_system FROM categories WHERE id = ?').get(q.categoryId) as { is_system: number } | undefined;
+    const category = prep('SELECT is_system FROM categories WHERE id = ?').get(q.categoryId) as { is_system: number } | undefined;
     where.push(`(b.category_id IN (${ids.map(() => '?').join(',')})${category?.is_system ? ' OR b.category_id IS NULL' : ''})`);
     params.push(...ids);
   }
@@ -743,16 +794,14 @@ export function queryBookmarks(q: BookmarkQuery): { items: Bookmark[]; total: nu
   const rows = db
     .prepare(`SELECT b.* ${from} ${whereSql} ORDER BY ${pinnedFirst}${order} LIMIT ? OFFSET ?`)
     .all(...params, limit, offset) as any[];
-  const items = rows.map((r) => mapBookmark(r, getBookmarkTags(r.id)));
-  return { items, total };
+  return { items: mapBookmarks(rows), total };
 }
 
 // 取下一批待处理 AI 任务
 export function nextPendingBookmarks(limit: number): Bookmark[] {
-  const rows = db
-    .prepare(`SELECT * FROM bookmarks WHERE ai_state = 'pending' AND deleted_at IS NULL ORDER BY created_at ASC LIMIT ?`)
+  const rows = prep(`SELECT * FROM bookmarks WHERE ai_state = 'pending' AND deleted_at IS NULL ORDER BY created_at ASC LIMIT ?`)
     .all(limit) as any[];
-  return rows.map((r) => mapBookmark(r, getBookmarkTags(r.id)));
+  return mapBookmarks(rows);
 }
 
 export function countByAiState(): Record<string, number> {
@@ -765,25 +814,23 @@ export function countByAiState(): Record<string, number> {
 }
 
 export function trashCount(): number {
-  return (db.prepare('SELECT COUNT(*) AS c FROM bookmarks WHERE deleted_at IS NOT NULL').get() as { c: number }).c;
+  return (prep('SELECT COUNT(*) AS c FROM bookmarks WHERE deleted_at IS NOT NULL').get() as { c: number }).c;
 }
 
 // ---------- 重复检测 ----------
 export function findDuplicates(): { url: string; ids: number[] }[] {
   // 同一规范化 URL（去 query/fragment/末尾斜杠）视为重复
-  const rows = db.prepare('SELECT id, url FROM bookmarks WHERE deleted_at IS NULL ORDER BY created_at ASC').all() as any[];
+  const rows = prep('SELECT id, url FROM bookmarks WHERE deleted_at IS NULL ORDER BY created_at ASC').all() as any[];
   const groups = new Map<string, number[]>();
   for (const r of rows) {
     const key = normalizeForDup(r.url);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(r.id);
   }
+  const urlById = new Map<number, string>(rows.map((r) => [r.id, r.url]));
   const out: { url: string; ids: number[] }[] = [];
   for (const [, ids] of groups) {
-    if (ids.length > 1) {
-      const first = db.prepare('SELECT url FROM bookmarks WHERE id = ?').get(ids[0]) as any;
-      out.push({ url: first.url, ids });
-    }
+    if (ids.length > 1) out.push({ url: urlById.get(ids[0])!, ids });
   }
   return out;
 }
@@ -813,40 +860,40 @@ export function mergeDuplicates(): number {
 // ---------- 快照 ----------
 export function setSnapshot(id: number, content: string): void {
   const now = Date.now();
-  db.prepare(
+  prep(
     'INSERT INTO snapshots (bookmark_id, content, saved_at) VALUES (?, ?, ?) ON CONFLICT(bookmark_id) DO UPDATE SET content = ?, saved_at = ?',
   ).run(id, content, now, content, now);
-  db.prepare('UPDATE bookmarks SET snapshot = 1, snapshot_at = ? WHERE id = ?').run(now, id);
+  prep('UPDATE bookmarks SET snapshot = 1, snapshot_at = ? WHERE id = ?').run(now, id);
 }
 
 export function getSnapshot(id: number): { content: string; savedAt: number } | null {
-  const row = db.prepare('SELECT content, saved_at FROM snapshots WHERE bookmark_id = ?').get(id) as any;
+  const row = prep('SELECT content, saved_at FROM snapshots WHERE bookmark_id = ?').get(id) as any;
   return row ? { content: row.content, savedAt: row.saved_at } : null;
 }
 
 // ---------- 智能文件夹 ----------
 export function listSmartFolders(): SmartFolder[] {
-  const rows = db.prepare('SELECT * FROM smart_folders ORDER BY sort, id').all() as any[];
+  const rows = prep('SELECT * FROM smart_folders ORDER BY sort, id').all() as any[];
   return rows.map(mapSmartFolder);
 }
 
 export function createSmartFolder(name: string, rule: SmartFolderRule, color?: string): SmartFolder {
   const now = Date.now();
-  const maxSort = db.prepare('SELECT COALESCE(MAX(sort),0) AS m FROM smart_folders').get() as { m: number };
+  const maxSort = prep('SELECT COALESCE(MAX(sort),0) AS m FROM smart_folders').get() as { m: number };
   const info = db
     .prepare('INSERT INTO smart_folders (name, icon, color, rule, sort, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .run(name, 'filter', color ?? '#13c2c2', JSON.stringify(rule), maxSort.m + 1, now);
-  return mapSmartFolder(db.prepare('SELECT * FROM smart_folders WHERE id = ?').get(info.lastInsertRowid));
+  return mapSmartFolder(prep('SELECT * FROM smart_folders WHERE id = ?').get(info.lastInsertRowid));
 }
 
 export function deleteSmartFolder(id: number): void {
-  db.prepare('DELETE FROM smart_folders WHERE id = ?').run(id);
+  prep('DELETE FROM smart_folders WHERE id = ?').run(id);
 }
 
 // ---------- 统计 ----------
 export function statsOverview(): StatsOverview {
   const base = 'FROM bookmarks WHERE deleted_at IS NULL';
-  const num = (sql: string, ...p: any[]): number => (db.prepare(sql).get(...p) as { c: number }).c;
+  const num = (text: string, ...p: any[]): number => (prep(text).get(...p) as { c: number }).c;
   const total = num(`SELECT COUNT(*) AS c ${base}`);
   const active = num(`SELECT COUNT(*) AS c ${base} AND status = 'active'`);
   const dead = num(`SELECT COUNT(*) AS c ${base} AND status = 'dead'`);
@@ -854,7 +901,7 @@ export function statsOverview(): StatsOverview {
   const favorite = num(`SELECT COUNT(*) AS c ${base} AND favorite = 1`);
   const withAi = num(`SELECT COUNT(*) AS c ${base} AND ai_state = 'done'`);
 
-  const all = db.prepare(`SELECT url FROM bookmarks WHERE deleted_at IS NULL`).all() as any[];
+  const all = prep(`SELECT url FROM bookmarks WHERE deleted_at IS NULL`).all() as any[];
   const domainMap = new Map<string, number>();
   for (const r of all) {
     let host = '';
@@ -896,8 +943,9 @@ export function statsOverview(): StatsOverview {
 // ---------- 同步 ----------
 // 导出指定时间后变更的收藏（含软删除墓碑），用于推送到云端
 export function changedSince(since: number): SyncPushItem[] {
-  const rows = db.prepare('SELECT * FROM bookmarks WHERE updated_at > ?').all(since) as any[];
+  const rows = prep('SELECT * FROM bookmarks WHERE updated_at > ? ORDER BY updated_at, id').all(since) as any[];
   const cats = new Map(listCategories().map((c) => [c.id, c.name]));
+  const tags = tagsByBookmark(rows.map((r) => r.id));
   return rows.map((r) => ({
     urlHash: r.url_hash,
     url: r.url,
@@ -906,7 +954,7 @@ export function changedSince(since: number): SyncPushItem[] {
     favicon: r.favicon,
     image: r.image,
     categoryName: r.category_id ? cats.get(r.category_id) ?? null : null,
-    tags: getBookmarkTags(r.id),
+    tags: tags.get(r.id) ?? [],
     favorite: !!r.favorite,
     pinned: !!r.pinned,
     readState: (r.read_state ?? 'unread') as ReadState,
@@ -924,11 +972,11 @@ export function applyRemote(items: SyncPushItem[]): { applied: number } {
     for (const remote of list) {
       // Older cloud clients used the legacy hash. Recompute by actual URL to avoid duplicates.
       const it = { ...remote, urlHash: hashUrl(remote.url) };
-      const local = db.prepare('SELECT id, updated_at FROM bookmarks WHERE url_hash = ?').get(it.urlHash) as any;
+      const local = prep('SELECT id, updated_at FROM bookmarks WHERE url_hash = ?').get(it.urlHash) as any;
       if (local && local.updated_at >= it.updatedAt) continue; // 本地更新，跳过
       const categoryId = it.categoryName ? ensureCategoryByName(it.categoryName) : null;
       if (local) {
-        db.prepare(
+        prep(
           `UPDATE bookmarks SET url=?, title=?, description=?, favicon=?, image=?, category_id=?, favorite=?, pinned=?, read_state=?, notes=?, status=?, deleted_at=?, updated_at=? WHERE id=?`,
         ).run(
           it.url,
@@ -986,12 +1034,12 @@ export function applyRemote(items: SyncPushItem[]): { applied: number } {
 
 // ---------- Settings ----------
 export function getSetting(key: string): string | null {
-  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as any;
+  const row = prep('SELECT value FROM settings WHERE key = ?').get(key) as any;
   return row ? row.value : null;
 }
 
 export function setSetting(key: string, value: string): void {
-  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?').run(
+  prep('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?').run(
     key,
     value,
     value,
@@ -1016,6 +1064,7 @@ export function listBookmarksForGraph(): {
        FROM bookmarks WHERE deleted_at IS NULL ORDER BY id`,
     )
     .all() as any[];
+  const tags = tagsByBookmark(rows.map((r) => r.id));
   return rows.map((r) => ({
     id: r.id,
     title: r.title ?? '',
@@ -1024,21 +1073,35 @@ export function listBookmarksForGraph(): {
     contentExcerpt: r.content_excerpt ?? null,
     categoryId: r.category_id ?? null,
     favorite: !!r.favorite,
-    tags: getBookmarkTags(r.id),
+    tags: tags.get(r.id) ?? [],
   }));
 }
 
 export function upsertEmbedding(bookmarkId: number, model: string, vec: Float32Array): void {
   const buf = Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength);
-  db.prepare(
+  prep(
     `INSERT INTO embeddings (bookmark_id, model, dim, vec, updated_at)
      VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(bookmark_id) DO UPDATE SET model = ?, dim = ?, vec = ?, updated_at = ?`,
   ).run(bookmarkId, model, vec.length, buf, Date.now(), model, vec.length, buf, Date.now());
 }
 
+export function upsertEmbeddings(items: { id: number; vec: Float32Array }[], model: string): void {
+  db.transaction(() => {
+    for (const it of items) upsertEmbedding(it.id, model, it.vec);
+  })();
+}
+
+// 批量探活只需要 id 与 url，不必把整库物化成完整 Bookmark。
+export function listLinkTargets(): { id: number; url: string }[] {
+  return prep('SELECT id, url FROM bookmarks WHERE deleted_at IS NULL ORDER BY pinned DESC, created_at DESC').all() as {
+    id: number;
+    url: string;
+  }[];
+}
+
 export function clearEmbeddings(): void {
-  db.prepare('DELETE FROM embeddings').run();
+  prep('DELETE FROM embeddings').run();
 }
 
 // 读取所有向量（仅未删除收藏）。返回与 listBookmarksForGraph 对齐的 id→向量。
@@ -1059,7 +1122,7 @@ export function getAllEmbeddings(): { id: number; model: string; vec: Float32Arr
 }
 
 export function embeddingStats(): { total: number; embedded: number; dim: number; model: string } {
-  const total = (db.prepare('SELECT COUNT(*) AS n FROM bookmarks WHERE deleted_at IS NULL').get() as any).n as number;
+  const total = (prep('SELECT COUNT(*) AS n FROM bookmarks WHERE deleted_at IS NULL').get() as any).n as number;
   const embedded = (
     db
       .prepare(
@@ -1067,7 +1130,7 @@ export function embeddingStats(): { total: number; embedded: number; dim: number
       )
       .get() as any
   ).n as number;
-  const meta = db.prepare('SELECT dim, model FROM embeddings LIMIT 1').get() as any;
+  const meta = prep('SELECT dim, model FROM embeddings LIMIT 1').get() as any;
   return { total, embedded, dim: meta?.dim ?? 0, model: meta?.model ?? '' };
 }
 

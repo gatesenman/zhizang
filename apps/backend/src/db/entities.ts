@@ -96,12 +96,15 @@ export class TagDict {
 @Entity('sync_items')
 @Index(['email', 'urlHash'], { unique: true })
 @Index(['email', 'updatedAtMs'])
+@Index(['email', 'syncedAtMs'])
 export class SyncItem {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() email!: string;
   @Column() urlHash!: string;
   @Column({ type: 'text' }) payload!: string; // JSON: SyncPushItem
   @Column({ type: 'bigint' }) updatedAtMs!: string;
+  // 服务端收到该版本的时间（拉取游标）。updatedAtMs 是客户端时钟，只用于 last-write-wins 比较。
+  @Column({ type: 'bigint', default: 0 }) syncedAtMs!: string;
   @Column({ default: false }) deleted!: boolean;
 }
 

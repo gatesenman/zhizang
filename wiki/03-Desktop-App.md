@@ -112,6 +112,8 @@ apps/desktop/src/
 
 `store.ts` 使用 zustand 维护：当前导航（`nav`）、查询条件、视图模式（list/card）、多选集合、分类/标签缓存、分页等。组件读取派生状态、调用 `window.api` 后刷新。
 
+主进程事件刷新合并：`App.tsx` 收到 `bookmark:updated` 时先用 `applyUpdatedBookmark` 即时更新当前行，再与 `bookmarks:changed` 共用一个 250ms 的合并定时器重查列表 / 分类 / 标签。批量富化、探活、导入期间连续到达的事件只触发一轮查询。主进程侧 `links:progress` 最多每 200ms 推送一次（最后一条必发），批量探活经 `listLinkTargets()` 只读取 `id / url`。
+
 > 注意（历史教训）：右键菜单项构造必须是**纯函数**（`contextMenuItems(b, categories, isTrash)`），不能在列表 `.map()` 内调用 React hook，否则收藏数量变化会触发「Rendered more hooks」崩溃。详见 [wiki/10](./10-Build-And-Release.md) 的踩坑记录。
 
 ## 本地桥接服务
@@ -169,7 +171,7 @@ apps/desktop/src/
 
 ## 知识图谱 / 语义检索引擎
 
-主进程 `graph.ts` 是图谱与检索核心（无渲染依赖）：`docText()` 拼接标题(2x)/描述/标签/正文/域名；`tokenize()` 拉丁词 + 中文 unigram/bigram；`TfIdf` 类做稀疏向量编码；`buildGraph(opts)` 装配节点（收藏 + 可选分类/标签枢纽）与边（同分类 / 共享标签 / 语义 Top-K 余弦近邻，语义建边上限 1200 节点防卡顿）。语义边优先用 `embeddings` 表的稠密向量，无则即时 TF-IDF 兜底（兜底阈值更低以适配 TF-IDF 量纲）。检索：`lexicalSearch`（TF-IDF）/ `denseSearch`（已存向量余弦 Top-K）/ `apiEmbed`（OpenAI 兼容 `/embeddings`）。三种嵌入模式：`lexical`（离线零依赖）、`local`（渲染层 transformers.js）、`api`（联网+Key），默认 `local`；lexical/已下载本地模型在本地计算，API 模式会向所配置模型服务发送相应内容，并非全部不上传。首次本地模型需要下载 CDN/WASM/模型资源。
+主进程 `graph.ts` 是图谱与检索核心（无渲染依赖）：`docText()` 拼接标题(2x)/描述/标签/正文/域名；`tokenize()` 拉丁词 + 中文 unigram/bigram；`TfIdf` 类做稀疏向量编码；`buildGraph(opts)` 装配节点（收藏 + 可选分类/标签枢纽）与边（同分类 / 共享标签 / 语义 Top-K 余弦近邻，语义建边上限 1200 节点防卡顿）。语义边优先用 `embeddings` 表的稠密向量，无则即时 TF-IDF 兜底（兜底阈值更低以适配 TF-IDF 量纲）。词法索引（全库文档 + IDF + 各文档稀疏向量）按 `dataVersion()` 缓存在主进程内存中，库无写入时连续检索与重复打开图谱直接复用，任何写入后下次使用时重建；语义近邻每对文档只算一次相似度。检索：`lexicalSearch`（TF-IDF）/ `denseSearch`（已存向量余弦 Top-K）/ `apiEmbed`（OpenAI 兼容 `/embeddings`）。三种嵌入模式：`lexical`（离线零依赖）、`local`（渲染层 transformers.js）、`api`（联网+Key），默认 `local`；lexical/已下载本地模型在本地计算，API 模式会向所配置模型服务发送相应内容，并非全部不上传。首次本地模型需要下载 CDN/WASM/模型资源。
 
 ## 相关源码
 
