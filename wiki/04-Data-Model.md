@@ -102,7 +102,7 @@ erDiagram
 
 - `Bookmark` / `Category` / `Tag`：领域实体。
 - `BookmarkQuery`：统一查询条件（关键词、分类、标签、域名、状态、星标、已读、置顶、回收站、时间区间、`recentDays` 最近 N 天、`hasAi` 是否已富化、排序、分页）。`buildWhere()`（`db.ts`）将 `recentDays` 转为 `created_at >= now - N*86400000`，`hasAi` 映射为 `ai_state ='done'` / `!='done'`。
-- `BookmarkSort`：`created_desc | created_asc | title_asc | visited_desc | visit_count_desc | manual`。
+- `BookmarkSort`：`created_desc | created_asc | title_asc | title_desc | visited_desc | visit_count_desc | manual`；标题排序按不区分大小写的顺序比较。
 - `SmartFolder` / `SmartFolderRule`：智能文件夹规则（含 `status` / `recentDays` / `hasAi` 增量维度）。
 - `StatsOverview` / `LinkCheckResult`：统计与探活结果。
 - `SyncPushItem` / `SyncResponse`：云同步载荷（按 `urlHash` 唯一）。
