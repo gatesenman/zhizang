@@ -10,6 +10,13 @@ import { SHORTCUTS, acceleratorFromKeyEvent, formatAccelerator, formatKeys } fro
 import type { ThemeMode } from '../theme';
 import ViewHeader from './ViewHeader';
 
+type LocalClassifyRule = {
+  domains?: string[];
+  keywords?: string[];
+  categories?: string[];
+  tags?: string[];
+};
+
 export default function SettingsView(): React.ReactElement {
   const { message } = AntApp.useApp();
   const { t, lang, setLang } = useI18n();
@@ -48,6 +55,13 @@ export default function SettingsView(): React.ReactElement {
   const setAppView = useStore((s) => s.setAppView);
   const themeMode = useStore((s) => s.themeMode);
   const setThemeMode = useStore((s) => s.setThemeMode);
+  const categories = useStore((s) => s.categories);
+  const [localClassifyEnabled, setLocalClassifyEnabled] = useState(true);
+  const [localRules, setLocalRules] = useState<LocalClassifyRule[]>([]);
+  const [builtinRuleCount, setBuiltinRuleCount] = useState(0);
+  const [rulesLoading, setRulesLoading] = useState(true);
+  const [rulesSaving, setRulesSaving] = useState(false);
+  const [classifying, setClassifying] = useState(false);
 
   useEffect(() => {
     window.api.settings.getLlm().then(setCfg);
@@ -65,6 +79,23 @@ export default function SettingsView(): React.ReactElement {
     window.api.settings.get('update_enabled').then((v) => setUpdateEnabled(v === '1'));
     window.api.settings.get('update_url').then((v) => setUpdateUrl(v || ''));
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    window.api.classify.getRules().then((config) => {
+      if (!active) return;
+      setLocalClassifyEnabled(config.enabled);
+      setLocalRules(config.rules);
+      setBuiltinRuleCount(config.builtinCount);
+    }).catch((error) => {
+      if (active) message.error(cleanIpcError(error));
+    }).finally(() => {
+      if (active) setRulesLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [message]);
 
   useEffect(() => {
     let active = true;
@@ -120,6 +151,44 @@ export default function SettingsView(): React.ReactElement {
   const updateEmb = (patch: Partial<EmbeddingConfig>): void => setEmb((c) => (c ? { ...c, ...patch } : c));
 
   const update = (patch: Partial<LlmConfig>): void => setCfg((c) => (c ? { ...c, ...patch } : c));
+
+  const setLocalEnabled = async (enabled: boolean): Promise<void> => {
+    setLocalClassifyEnabled(enabled);
+    try {
+      await window.api.classify.setEnabled(enabled);
+    } catch (error) {
+      setLocalClassifyEnabled(!enabled);
+      message.error(cleanIpcError(error));
+    }
+  };
+
+  const saveLocalRules = async (): Promise<void> => {
+    setRulesSaving(true);
+    try {
+      setLocalRules(await window.api.classify.setRules(localRules));
+      message.success(t('classify.rulesSaved'));
+    } catch (error) {
+      message.error(cleanIpcError(error));
+    } finally {
+      setRulesSaving(false);
+    }
+  };
+
+  const runLocalClassification = async (): Promise<void> => {
+    setClassifying(true);
+    try {
+      const result = await window.api.classify.run();
+      message.success(t('classify.runResult', result));
+    } catch (error) {
+      message.error(cleanIpcError(error));
+    } finally {
+      setClassifying(false);
+    }
+  };
+
+  const updateRule = (index: number, patch: Partial<LocalClassifyRule>): void => {
+    setLocalRules((current) => current.map((rule, i) => (i === index ? { ...rule, ...patch } : rule)));
+  };
 
   const setCloseToTray = async (enabled: boolean): Promise<void> => {
     if (!captureConfig) return;
@@ -328,6 +397,103 @@ export default function SettingsView(): React.ReactElement {
     </Form>
   ) : null;
 
+  const categoryOptions = [...new Set(categories.map((category) => category.name))].map((name) => ({
+    label: name,
+    value: name,
+  }));
+  const tabClassify = (
+    <div className="zc-classify-settings">
+      <Form layout="vertical">
+        <Form.Item label={t('classify.enabled')} extra={t('classify.enabledHint')}>
+          <Switch checked={localClassifyEnabled} onChange={(enabled) => void setLocalEnabled(enabled)} />
+        </Form.Item>
+        <Form.Item label={t('classify.runLabel')} extra={t('classify.runHint')}>
+          <Button type="primary" loading={classifying} onClick={() => void runLocalClassification()}>
+            {t('classify.runUncategorized')}
+          </Button>
+        </Form.Item>
+        <div className="zc-classify-rules-heading">
+          <div>
+            <Typography.Title level={5}>{t('classify.userRules')}</Typography.Title>
+            <Typography.Text type="secondary">{t('classify.builtinCount', { n: builtinRuleCount })}</Typography.Text>
+          </div>
+          <Space wrap>
+            <Button disabled={rulesLoading} onClick={() => setLocalRules((current) => [...current, {}])}>
+              {t('classify.addRule')}
+            </Button>
+            <Button type="primary" loading={rulesSaving} disabled={rulesLoading} onClick={() => void saveLocalRules()}>
+              {t('classify.saveRules')}
+            </Button>
+          </Space>
+        </div>
+        {!rulesLoading && localRules.length === 0 ? (
+          <Typography.Text className="zc-classify-no-rules" type="secondary">{t('classify.noRules')}</Typography.Text>
+        ) : localRules.length > 0 ? (
+          <div className="zc-classify-table-scroll">
+            <div className="zc-classify-rule-table" role="table" aria-label={t('classify.userRules')}>
+              <div className="zc-classify-rule-row zc-classify-rule-head" role="row">
+                <span role="columnheader">{t('classify.domains')}</span>
+                <span role="columnheader">{t('classify.keywords')}</span>
+                <span role="columnheader">{t('classify.categories')}</span>
+                <span role="columnheader">{t('classify.tags')}</span>
+                <span role="columnheader" aria-label={t('classify.deleteRule')} />
+              </div>
+              {localRules.map((rule, index) => (
+                <div className="zc-classify-rule-row" role="row" key={index}>
+                  <Select
+                    aria-label={t('classify.domains')}
+                    mode="tags"
+                    allowClear
+                    tokenSeparators={[',', '，', ' ']}
+                    open={false}
+                    suffixIcon={null}
+                    notFoundContent={null}
+                    placeholder={t('classify.commaSeparated')}
+                    value={rule.domains ?? []}
+                    onChange={(values) => updateRule(index, { domains: values })}
+                  />
+                  <Select
+                    aria-label={t('classify.keywords')}
+                    mode="tags"
+                    allowClear
+                    tokenSeparators={[',', '，']}
+                    open={false}
+                    suffixIcon={null}
+                    notFoundContent={null}
+                    placeholder={t('classify.commaSeparated')}
+                    value={rule.keywords ?? []}
+                    onChange={(values) => updateRule(index, { keywords: values })}
+                  />
+                  <Select
+                    aria-label={t('classify.categories')}
+                    mode="multiple"
+                    allowClear
+                    placeholder={t('classify.selectCategory')}
+                    value={rule.categories ?? []}
+                    options={categoryOptions}
+                    onChange={(values) => updateRule(index, { categories: values })}
+                  />
+                  <Select
+                    aria-label={t('classify.tags')}
+                    mode="tags"
+                    allowClear
+                    tokenSeparators={[',']}
+                    placeholder={t('classify.tagsPlaceholder')}
+                    value={rule.tags ?? []}
+                    onChange={(values) => updateRule(index, { tags: values })}
+                  />
+                  <Button danger size="small" onClick={() => setLocalRules((current) => current.filter((_, i) => i !== index))}>
+                    {t('classify.deleteRule')}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </Form>
+    </div>
+  );
+
   // --- Tab: 网络服务 ---
   const tabNetwork = (
     <Form layout="vertical">
@@ -467,12 +633,14 @@ export default function SettingsView(): React.ReactElement {
     { key: 'general', label: t('settings.tabGeneral') },
     { key: 'license', label: t('settings.tabLicense') },
     { key: 'ai', label: t('settings.tabAi') },
+    { key: 'classify', label: t('settings.tabClassify') },
     { key: 'graph', label: t('settings.tabGraph') },
     { key: 'network', label: t('settings.tabNetwork') },
     { key: 'shortcuts', label: t('settings.tabShortcuts') },
   ];
   const content = settingsTab === 'license' ? <LicenseSettings />
     : settingsTab === 'ai' ? tabAi
+      : settingsTab === 'classify' ? tabClassify
       : settingsTab === 'graph' ? tabGraph
         : settingsTab === 'network' ? tabNetwork
           : settingsTab === 'shortcuts' ? tabShortcuts

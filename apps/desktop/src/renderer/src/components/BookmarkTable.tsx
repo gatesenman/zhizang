@@ -19,7 +19,7 @@ import {
   savePane,
   type PaneSpec,
 } from '../layout';
-import { BookmarkContextMenu, Favicon, HoverActions, TagChips, useItemActions } from './BookmarkItemParts';
+import { AutoCategoryBadge, BookmarkContextMenu, Favicon, HoverActions, TagChips, useItemActions } from './BookmarkItemParts';
 
 interface BookmarkTableProps {
   bookmarks: Bookmark[];
@@ -121,10 +121,11 @@ const BookmarkTableRow = React.memo(function BookmarkTableRow({
           {domainOf(b.url)}
         </div>
         <div className="zc-table-cell zc-table-category zc-table-ellipsis" role="cell" title={category}>
-          {category}
+          <span className="zc-table-category-name">{category}</span>
+          <AutoCategoryBadge auto={b.autoCategory} />
         </div>
         <div className="zc-table-cell zc-table-tags" role="cell" aria-label={b.tags.join(', ')}>
-          <TagChips tags={b.tags} max={2} />
+          <TagChips tags={b.tags} autoTags={b.autoTags} max={2} />
         </div>
         <div className="zc-table-cell zc-table-added zc-table-ellipsis" role="cell" title={fullDate}>
           {relativeTime(b.createdAt, lang)}

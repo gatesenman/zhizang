@@ -166,6 +166,9 @@ function migrate(): void {
   addColumnIfMissing('bookmarks', 'deleted_at', 'INTEGER');
   addColumnIfMissing('bookmarks', 'snapshot', 'INTEGER DEFAULT 0');
   addColumnIfMissing('bookmarks', 'snapshot_at', 'INTEGER');
+  addColumnIfMissing('bookmarks', 'auto_category', 'INTEGER DEFAULT 0');
+  addColumnIfMissing('bookmarks', 'local_classified_at', 'INTEGER');
+  addColumnIfMissing('bookmark_tags', 'source', "TEXT DEFAULT 'user'");
   db.exec('CREATE INDEX IF NOT EXISTS idx_bookmarks_deleted ON bookmarks(deleted_at)');
   // 标签筛选 / 标签计数按 tag_id 反查；主键 (bookmark_id, tag_id) 无法覆盖这一方向。
   db.exec('CREATE INDEX IF NOT EXISTS idx_bookmark_tags_tag ON bookmark_tags(tag_id)');
@@ -230,7 +233,7 @@ function migrateLegacySystemCategories(): void {
   const tx = db.transaction(() => {
     for (const r of rows) {
       prep('UPDATE categories SET parent_id = NULL WHERE parent_id = ?').run(r.id);
-      prep('UPDATE bookmarks SET category_id = NULL, updated_at = ? WHERE category_id = ?').run(now, r.id);
+      prep('UPDATE bookmarks SET category_id = NULL, auto_category = 0, updated_at = ? WHERE category_id = ?').run(now, r.id);
       prep('DELETE FROM categories WHERE id = ?').run(r.id);
     }
   });
@@ -318,7 +321,7 @@ export function deleteCategory(id: number): void {
   const now = Date.now();
   const tx = db.transaction(() => {
     prep('UPDATE categories SET parent_id = ? WHERE parent_id = ?').run(parentId, id);
-    prep('UPDATE bookmarks SET category_id = ?, updated_at = ? WHERE category_id = ?').run(parentId, now, id);
+    prep('UPDATE bookmarks SET category_id = ?, auto_category = 0, updated_at = ? WHERE category_id = ?').run(parentId, now, id);
     prep('DELETE FROM categories WHERE id = ?').run(id);
   });
   tx();
@@ -453,36 +456,55 @@ function ensureTag(name: string): number {
   return Number(info.lastInsertRowid);
 }
 
+interface BookmarkTagData {
+  tags: string[];
+  autoTags: string[];
+}
+
+const EMPTY_BOOKMARK_TAGS: BookmarkTagData = { tags: [], autoTags: [] };
+
 function setBookmarkTags(bookmarkId: number, tags: string[]): void {
+  const sources = new Map<number, string>(
+    (prep('SELECT tag_id, source FROM bookmark_tags WHERE bookmark_id = ?').all(bookmarkId) as { tag_id: number; source: string }[])
+      .map((row): [number, string] => [row.tag_id, row.source]),
+  );
   prep('DELETE FROM bookmark_tags WHERE bookmark_id = ?').run(bookmarkId);
-  const link = prep('INSERT OR IGNORE INTO bookmark_tags (bookmark_id, tag_id) VALUES (?, ?)');
+  const link = prep('INSERT OR IGNORE INTO bookmark_tags (bookmark_id, tag_id, source) VALUES (?, ?, ?)');
   for (const name of tags) {
     if (!name?.trim()) continue;
-    link.run(bookmarkId, ensureTag(name));
+    const tagId = ensureTag(name);
+    link.run(bookmarkId, tagId, sources.get(tagId) ?? 'user');
   }
 }
 
-function getBookmarkTags(bookmarkId: number): string[] {
+function getBookmarkTags(bookmarkId: number): BookmarkTagData {
   const rows = prep(
-    `SELECT t.name FROM tags t JOIN bookmark_tags bt ON bt.tag_id = t.id WHERE bt.bookmark_id = ? ORDER BY t.name`,
+    `SELECT t.name, bt.source FROM tags t JOIN bookmark_tags bt ON bt.tag_id = t.id WHERE bt.bookmark_id = ? ORDER BY t.name`,
   ).all(bookmarkId) as any[];
-  return rows.map((r) => r.name);
+  return {
+    tags: rows.map((row) => row.name),
+    autoTags: rows.filter((row) => row.source === 'auto').map((row) => row.name),
+  };
 }
 
 // 批量取标签：一页 / 整库只查一次（按 SQLite 变量上限分块），替代逐条查询的 N+1。
 const TAG_BATCH = 500;
-function tagsByBookmark(ids: number[]): Map<number, string[]> {
-  const out = new Map<number, string[]>();
+function tagsByBookmark(ids: number[]): Map<number, BookmarkTagData> {
+  const out = new Map<number, BookmarkTagData>();
   for (let i = 0; i < ids.length; i += TAG_BATCH) {
     const chunk = ids.slice(i, i + TAG_BATCH);
     // 整块时 SQL 固定可复用缓存；不足一块的尾部占位符数量可变，不进缓存。
-    const query = `SELECT bt.bookmark_id AS id, t.name AS name FROM bookmark_tags bt JOIN tags t ON t.id = bt.tag_id
+    const query = `SELECT bt.bookmark_id AS id, t.name AS name, bt.source AS source FROM bookmark_tags bt JOIN tags t ON t.id = bt.tag_id
        WHERE bt.bookmark_id IN (${chunk.map(() => '?').join(',')}) ORDER BY t.name`;
-    const rows = (chunk.length === TAG_BATCH ? prep(query) : db.prepare(query)).all(...chunk) as { id: number; name: string }[];
+    const rows = (chunk.length === TAG_BATCH ? prep(query) : db.prepare(query)).all(...chunk) as { id: number; name: string; source: string }[];
     for (const r of rows) {
-      const list = out.get(r.id);
-      if (list) list.push(r.name);
-      else out.set(r.id, [r.name]);
+      const data = out.get(r.id);
+      if (data) {
+        data.tags.push(r.name);
+        if (r.source === 'auto') data.autoTags.push(r.name);
+      } else {
+        out.set(r.id, { tags: [r.name], autoTags: r.source === 'auto' ? [r.name] : [] });
+      }
     }
   }
   return out;
@@ -490,7 +512,7 @@ function tagsByBookmark(ids: number[]): Map<number, string[]> {
 
 function mapBookmarks(rows: any[]): Bookmark[] {
   const tags = tagsByBookmark(rows.map((r) => r.id));
-  return rows.map((r) => mapBookmark(r, tags.get(r.id) ?? []));
+  return rows.map((r) => mapBookmark(r, tags.get(r.id) ?? EMPTY_BOOKMARK_TAGS));
 }
 
 // ---------- Bookmarks ----------
@@ -555,12 +577,34 @@ export function getBookmark(id: number): Bookmark | null {
   return mapBookmark(row, getBookmarkTags(id));
 }
 
+export function listLocalClassificationTargets(ids?: number[]): Bookmark[] {
+  if (ids === undefined) {
+    return mapBookmarks(
+      prep('SELECT * FROM bookmarks WHERE deleted_at IS NULL AND category_id IS NULL ORDER BY id').all() as any[],
+    );
+  }
+  const uniqueIds = [...new Set(ids.filter((id) => Number.isSafeInteger(id)))];
+  const rows: any[] = [];
+  for (let i = 0; i < uniqueIds.length; i += TAG_BATCH) {
+    const chunk = uniqueIds.slice(i, i + TAG_BATCH);
+    const query = `SELECT * FROM bookmarks WHERE deleted_at IS NULL AND id IN (${chunk.map(() => '?').join(',')}) ORDER BY id`;
+    rows.push(...(chunk.length === TAG_BATCH ? prep(query) : db.prepare(query)).all(...chunk));
+  }
+  return mapBookmarks(rows.sort((a, b) => a.id - b.id));
+}
+
+export function needsLocalClassification(id: number): boolean {
+  const row = prep('SELECT local_classified_at, deleted_at FROM bookmarks WHERE id = ?').get(id) as any;
+  return !!row && row.deleted_at == null && row.local_classified_at == null;
+}
+
 type UpdatablePatch = Partial<
   Pick<
     Bookmark,
     | 'title'
     | 'description'
     | 'categoryId'
+    | 'autoCategory'
     | 'favicon'
     | 'image'
     | 'contentExcerpt'
@@ -586,6 +630,7 @@ export function updateBookmark(id: number, patch: UpdatablePatch): Bookmark {
     title: 'title',
     description: 'description',
     categoryId: 'category_id',
+    autoCategory: 'auto_category',
     favicon: 'favicon',
     image: 'image',
     contentExcerpt: 'content_excerpt',
@@ -605,7 +650,7 @@ export function updateBookmark(id: number, patch: UpdatablePatch): Bookmark {
   for (const [k, col] of Object.entries(map)) {
     if (k in patch && (patch as any)[k] !== undefined) {
       let v = (patch as any)[k];
-      if (k === 'favorite' || k === 'pinned') v = v ? 1 : 0;
+      if (k === 'favorite' || k === 'pinned' || k === 'autoCategory') v = v ? 1 : 0;
       fields.push(`${col} = ?`);
       values.push(v);
     }
@@ -670,17 +715,86 @@ export function emptyTrash(): number {
 export function moveBookmarks(ids: number[], categoryId: number | null): void {
   const now = Date.now();
   const tx = db.transaction((arr: number[]) => {
-    const stmt = prep('UPDATE bookmarks SET category_id = ?, updated_at = ? WHERE id = ?');
+    const stmt = prep('UPDATE bookmarks SET category_id = ?, auto_category = 0, updated_at = ? WHERE id = ?');
     for (const id of arr) stmt.run(categoryId, now, id);
   });
   tx(ids);
+}
+
+export function applyAutoClassification(
+  id: number,
+  result: { categoryId: number | null; tags: string[] },
+): { categoryApplied: boolean; tagsAdded: number } {
+  const now = Date.now();
+  const apply = db.transaction(() => {
+    const row = prep('SELECT category_id FROM bookmarks WHERE id = ? AND deleted_at IS NULL').get(id) as
+      | { category_id: number | null }
+      | undefined;
+    if (!row) return { categoryApplied: false, tagsAdded: 0 };
+    const categoryApplied = row.category_id == null && result.categoryId != null;
+    if (categoryApplied) {
+      prep('UPDATE bookmarks SET category_id = ?, auto_category = 1, local_classified_at = ?, updated_at = ? WHERE id = ?')
+        .run(result.categoryId, now, now, id);
+    } else {
+      prep('UPDATE bookmarks SET local_classified_at = ?, updated_at = ? WHERE id = ?').run(now, now, id);
+    }
+    const insertTag = prep(
+      "INSERT OR IGNORE INTO bookmark_tags (bookmark_id, tag_id, source) VALUES (?, ?, 'auto')",
+    );
+    let tagsAdded = 0;
+    for (const name of result.tags) {
+      if (!name?.trim()) continue;
+      tagsAdded += insertTag.run(id, ensureTag(name)).changes;
+    }
+    const applied = { categoryApplied, tagsAdded };
+    const bookmark = getBookmark(id);
+    if (bookmark) syncFts(bookmark);
+    return applied;
+  });
+  return apply();
+}
+
+export function acceptAutoClassification(ids: number[]): void {
+  const now = Date.now();
+  db.transaction((items: number[]) => {
+    const update = prep('UPDATE bookmarks SET auto_category = 0, updated_at = ? WHERE id = ?');
+    const acceptTags = prep("UPDATE bookmark_tags SET source = 'user' WHERE bookmark_id = ? AND source = 'auto'");
+    for (const id of new Set(items)) {
+      update.run(now, id);
+      acceptTags.run(id);
+    }
+  })(ids);
+}
+
+export function revertAutoClassification(ids: number[]): void {
+  const now = Date.now();
+  const revert = db.transaction((items: number[]) => {
+    const update = prep(
+      'UPDATE bookmarks SET category_id = CASE WHEN auto_category = 1 THEN NULL ELSE category_id END, auto_category = 0, updated_at = ? WHERE id = ?',
+    );
+    const removeTags = prep("DELETE FROM bookmark_tags WHERE bookmark_id = ? AND source = 'auto'");
+    const uniqueIds = [...new Set(items)];
+    for (const id of uniqueIds) {
+      update.run(now, id);
+      removeTags.run(id);
+    }
+    for (let i = 0; i < uniqueIds.length; i += TAG_BATCH) {
+      const chunk = uniqueIds.slice(i, i + TAG_BATCH);
+      const query = `SELECT * FROM bookmarks WHERE id IN (${chunk.map(() => '?').join(',')})`;
+      const rows = (chunk.length === TAG_BATCH ? prep(query) : db.prepare(query)).all(...chunk) as any[];
+      for (const bookmark of mapBookmarks(rows)) syncFts(bookmark);
+    }
+  });
+  revert(ids);
 }
 
 export function addTagToBookmarks(ids: number[], tag: string): void {
   const tagId = ensureTag(tag);
   const now = Date.now();
   const tx = db.transaction((arr: number[]) => {
-    const link = prep('INSERT OR IGNORE INTO bookmark_tags (bookmark_id, tag_id) VALUES (?, ?)');
+    const link = prep(
+      "INSERT INTO bookmark_tags (bookmark_id, tag_id, source) VALUES (?, ?, 'user') ON CONFLICT(bookmark_id, tag_id) DO UPDATE SET source = 'user'",
+    );
     const touch = prep('UPDATE bookmarks SET updated_at = ? WHERE id = ?');
     for (const id of arr) {
       link.run(id, tagId);
@@ -1002,7 +1116,7 @@ export function changedSince(since: number): SyncPushItem[] {
     favicon: r.favicon,
     image: r.image,
     categoryName: r.category_id ? cats.get(r.category_id) ?? null : null,
-    tags: tags.get(r.id) ?? [],
+    tags: tags.get(r.id)?.tags ?? [],
     favorite: !!r.favorite,
     pinned: !!r.pinned,
     readState: (r.read_state ?? 'unread') as ReadState,
@@ -1025,7 +1139,7 @@ export function applyRemote(items: SyncPushItem[]): { applied: number } {
       const categoryId = it.categoryName ? ensureCategoryByName(it.categoryName) : null;
       if (local) {
         prep(
-          `UPDATE bookmarks SET url=?, title=?, description=?, favicon=?, image=?, category_id=?, favorite=?, pinned=?, read_state=?, notes=?, status=?, deleted_at=?, updated_at=? WHERE id=?`,
+          `UPDATE bookmarks SET url=?, title=?, description=?, favicon=?, image=?, category_id=?, favorite=?, pinned=?, read_state=?, notes=?, status=?, deleted_at=?, updated_at=?, auto_category=0 WHERE id=?`,
         ).run(
           it.url,
           it.title,
@@ -1105,10 +1219,11 @@ export function listBookmarksForGraph(): {
   categoryId: number | null;
   favorite: boolean;
   tags: string[];
+  autoCategory: boolean;
 }[] {
   const rows = db
     .prepare(
-      `SELECT id, title, description, url, content_excerpt, category_id, favorite
+      `SELECT id, title, description, url, content_excerpt, category_id, favorite, auto_category
        FROM bookmarks WHERE deleted_at IS NULL ORDER BY id`,
     )
     .all() as any[];
@@ -1121,7 +1236,8 @@ export function listBookmarksForGraph(): {
     contentExcerpt: r.content_excerpt ?? null,
     categoryId: r.category_id ?? null,
     favorite: !!r.favorite,
-    tags: tags.get(r.id) ?? [],
+    tags: tags.get(r.id)?.tags ?? [],
+    autoCategory: !!r.auto_category,
   }));
 }
 
@@ -1206,7 +1322,7 @@ function mapSmartFolder(r: any): SmartFolder {
   return { id: r.id, name: r.name, icon: r.icon, color: r.color, rule, sort: r.sort, createdAt: r.created_at };
 }
 
-function mapBookmark(r: any, tags: string[]): Bookmark {
+function mapBookmark(r: any, tagData: BookmarkTagData): Bookmark {
   return {
     id: r.id,
     url: r.url,
@@ -1219,7 +1335,9 @@ function mapBookmark(r: any, tags: string[]): Bookmark {
     contentExcerpt: r.content_excerpt,
     status: r.status,
     aiState: r.ai_state,
-    tags,
+    tags: tagData.tags,
+    autoCategory: !!r.auto_category,
+    autoTags: tagData.autoTags,
     favorite: !!r.favorite,
     pinned: !!r.pinned,
     readState: (r.read_state ?? 'unread') as ReadState,

@@ -48,6 +48,11 @@ import {
   trashCount,
   moveBookmarks,
   addTagToBookmarks,
+  applyAutoClassification,
+  acceptAutoClassification,
+  revertAutoClassification,
+  listLocalClassificationTargets,
+  needsLocalClassification,
   setFavoriteMany,
   setReadStateMany,
   recordVisit,
@@ -79,11 +84,18 @@ import type {
   GraphOptions,
 } from '@zhicang/shared';
 import {
+  BUILTIN_RULES,
+  classify as classifyBookmark,
+  type ClassifyInput,
+  type ClassifyRule,
+} from './auto-classify';
+import {
   buildGraph,
   lexicalSearch,
   denseSearch,
   apiEmbed,
   docText,
+  categoryVotes,
 } from './graph';
 import { fetchSiteMeta, aiEnrich, aiChat, checkLink, fetchReadable, fetchArchive, TaskQueue } from './enrich';
 import { startBridge, stopBridge, extractUrls } from './bridge';
@@ -171,6 +183,97 @@ function emitAiStatus(): void {
   broadcast('ai:status', { counts: countByAiState(), pending: queue.pending });
 }
 
+function normalizeClassifyRules(value: unknown): ClassifyRule[] {
+  if (!Array.isArray(value)) throw new Error('规则格式无效');
+  return value.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('规则格式无效');
+    const rule = item as Record<string, unknown>;
+    const fields = ['domains', 'keywords', 'categories', 'tags'] as const;
+    if (Object.keys(rule).some((key) => !fields.includes(key as (typeof fields)[number]))) {
+      throw new Error('规则字段无效');
+    }
+    const clean: ClassifyRule = {};
+    for (const field of fields) {
+      const raw = rule[field];
+      if (raw === undefined) continue;
+      if (!Array.isArray(raw) || raw.some((part) => typeof part !== 'string')) {
+        throw new Error('规则字段格式无效');
+      }
+      const values = [...new Set(
+        raw.map((part: string) => part.trim()).filter(Boolean),
+      )];
+      if (values.length) clean[field] = values;
+    }
+    return clean;
+  }).filter((rule) => !!(rule.domains?.length || rule.keywords?.length || rule.categories?.length || rule.tags?.length));
+}
+
+function localClassifyRules(): ClassifyRule[] {
+  const raw = getSetting('local_rules');
+  if (!raw) return [];
+  try {
+    return normalizeClassifyRules(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+function classifyInput(bookmark: Bookmark): ClassifyInput {
+  return {
+    url: bookmark.url,
+    title: bookmark.title,
+    description: bookmark.description,
+    contentExcerpt: bookmark.contentExcerpt,
+  };
+}
+
+function runLocalClassificationFor(bookmark: Bookmark, categories = listCategories(), rules = [...localClassifyRules(), ...BUILTIN_RULES]) {
+  const input = classifyInput(bookmark);
+  const result = classifyBookmark(
+    input,
+    categories.map(({ id, name, parentId }) => ({ id, name, parentId })),
+    rules,
+    categoryVotes(input, bookmark.id),
+  );
+  return applyAutoClassification(bookmark.id, result);
+}
+
+function maybeAutoClassifyBookmark(id: number): void {
+  if (getSetting('local_classify_enabled') === '0' || !needsLocalClassification(id)) return;
+  const bookmark = getBookmark(id);
+  if (!bookmark || bookmark.deletedAt) return;
+  try {
+    runLocalClassificationFor(bookmark);
+  } catch (error) {
+    console.error('Local classification failed:', error);
+  }
+}
+
+function runLocalClassification(ids?: number[]): { processed: number; categorized: number; tagged: number } {
+  const targets = listLocalClassificationTargets(ids);
+  const categories = listCategories();
+  const rules = [...localClassifyRules(), ...BUILTIN_RULES];
+  let processed = 0;
+  let categorized = 0;
+  let tagged = 0;
+  for (const bookmark of targets) {
+    processed++;
+    try {
+      const result = runLocalClassificationFor(bookmark, categories, rules);
+      if (result.categoryApplied) categorized++;
+      tagged += result.tagsAdded;
+    } catch (error) {
+      console.error(`Local classification failed for bookmark ${bookmark.id}:`, error);
+    }
+  }
+  return { processed, categorized, tagged };
+}
+
+function classificationIds(value: unknown): number[] {
+  if (!Array.isArray(value)) throw new Error('收藏列表格式无效');
+  return [...new Set(value.filter((id): id is number => Number.isSafeInteger(id)))];
+}
+
 // 富化单条收藏：抓取站点信息 +（可选）AI 生成描述/标签/分类
 async function enrichBookmark(id: number): Promise<void> {
   const bm = getBookmark(id);
@@ -199,10 +302,14 @@ async function enrichBookmark(id: number): Promise<void> {
         aiState: 'done',
       });
     } else {
-      updateBookmark(id, { aiState: cfg.enabled ? 'failed' : 'skipped' });
+      updateBookmark(id, { aiState: 'skipped' });
+      maybeAutoClassifyBookmark(id);
     }
   } catch (err: any) {
-    if (getBookmark(id)) updateBookmark(id, { aiState: 'failed' });
+    const cfg = getLlmConfig();
+    const aiConfigured = cfg.enabled && !!cfg.apiKey;
+    if (getBookmark(id)) updateBookmark(id, { aiState: aiConfigured ? 'failed' : 'skipped' });
+    if (!aiConfigured) maybeAutoClassifyBookmark(id);
     broadcast('toast', { type: 'error', message: `富化失败：${err?.message ?? err}` });
   } finally {
     const updated = getBookmark(id);
@@ -477,7 +584,13 @@ function registerIpc(): void {
     return result;
   });
   ipcMain.handle('bookmarks:saveNotes', (_e, id: number, notes: string, expectedNotes: string) => saveBookmarkNotes(id, notes, expectedNotes));
-  ipcMain.handle('bookmarks:update', (_e, id: number, patch: any) => updateBookmark(id, patch));
+  ipcMain.handle('bookmarks:update', (_e, id: number, patch: any) => {
+    const manualPatch =
+      patch && Object.prototype.hasOwnProperty.call(patch, 'categoryId')
+        ? { ...patch, autoCategory: false }
+        : patch;
+    return updateBookmark(id, manualPatch);
+  });
   ipcMain.handle('bookmarks:visit', (_e, id: number) => recordVisit(id));
   ipcMain.handle('bookmarks:delete', (_e, id: number) => trashBookmarks([id]));
   ipcMain.handle('bookmarks:deleteMany', (_e, ids: number[]) => trashBookmarks(ids));
@@ -503,6 +616,38 @@ function registerIpc(): void {
     }
     return true;
   });
+
+  ipcMain.handle('classify:run', (_e, ids?: number[]) => {
+    const result = runLocalClassification(ids === undefined ? undefined : classificationIds(ids));
+    broadcast('bookmarks:changed', { reason: 'batch' });
+    return result;
+  });
+  ipcMain.handle('classify:accept', (_e, ids: number[]) => {
+    acceptAutoClassification(classificationIds(ids));
+    broadcast('bookmarks:changed', { reason: 'batch' });
+    return true;
+  });
+  ipcMain.handle('classify:revert', (_e, ids: number[]) => {
+    revertAutoClassification(classificationIds(ids));
+    broadcast('bookmarks:changed', { reason: 'batch' });
+    return true;
+  });
+  ipcMain.handle('classify:getRules', () => ({
+    enabled: getSetting('local_classify_enabled') !== '0',
+    rules: localClassifyRules(),
+    builtinCount: BUILTIN_RULES.length,
+  }));
+  ipcMain.handle('classify:setRules', (_e, value: unknown) => {
+    const rules = normalizeClassifyRules(value);
+    setSetting('local_rules', JSON.stringify(rules));
+    return rules;
+  });
+  ipcMain.handle('classify:setEnabled', (_e, enabled: boolean) => {
+    const value = !!enabled;
+    setSetting('local_classify_enabled', value ? '1' : '0');
+    return value;
+  });
+
   ipcMain.handle('ai:status', () => ({ counts: countByAiState(), pending: queue.pending }));
 
   // 重复检测

@@ -8,7 +8,6 @@ import type {
   ReadState,
   SmartFolderRule,
 } from '@zhicang/shared';
-
 type ThemeMode = 'light' | 'dark' | 'system';
 type QuickCaptureStatus = {
   ok: boolean;
@@ -20,6 +19,17 @@ type QuickCaptureConfig = {
   defaultShortcut: string;
   status: QuickCaptureStatus;
   closeToTray: boolean;
+};
+type ClassifyRule = {
+  domains?: string[];
+  keywords?: string[];
+  categories?: string[];
+  tags?: string[];
+};
+type ClassifyRulesConfig = {
+  enabled: boolean;
+  rules: ClassifyRule[];
+  builtinCount: number;
 };
 
 function on(channel: 'capture:status', cb: (payload: QuickCaptureStatus) => void): () => void;
@@ -71,6 +81,15 @@ const api = {
     reenrich: (id: number) => ipcRenderer.invoke('bookmarks:reenrich', id),
     reenrichMany: (ids: number[]) => ipcRenderer.invoke('bookmarks:reenrichMany', ids),
     importPaste: (text: string) => ipcRenderer.invoke('bookmarks:importPaste', text),
+  },
+  classify: {
+    run: (ids?: number[]): Promise<{ processed: number; categorized: number; tagged: number }> =>
+      ipcRenderer.invoke('classify:run', ids),
+    accept: (ids: number[]): Promise<boolean> => ipcRenderer.invoke('classify:accept', ids),
+    revert: (ids: number[]): Promise<boolean> => ipcRenderer.invoke('classify:revert', ids),
+    getRules: (): Promise<ClassifyRulesConfig> => ipcRenderer.invoke('classify:getRules'),
+    setRules: (rules: ClassifyRule[]): Promise<ClassifyRule[]> => ipcRenderer.invoke('classify:setRules', rules),
+    setEnabled: (enabled: boolean): Promise<boolean> => ipcRenderer.invoke('classify:setEnabled', enabled),
   },
   dup: {
     find: () => ipcRenderer.invoke('dup:find'),

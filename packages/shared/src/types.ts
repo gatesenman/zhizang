@@ -35,6 +35,8 @@ export interface Bookmark {
   status: BookmarkStatus;
   aiState: AiState;
   tags: string[];
+  autoCategory: boolean;
+  autoTags: string[];
   favorite: boolean;
   pinned: boolean;
   readState: ReadState;
