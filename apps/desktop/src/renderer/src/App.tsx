@@ -1,6 +1,8 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import type { InputRef } from 'antd';
 import { Input, Button, Segmented, Space, Dropdown, Badge, Tooltip, Tag, App as AntApp } from 'antd';
 import {
+  MenuOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   PlusOutlined,
@@ -10,7 +12,6 @@ import {
   ImportOutlined,
   ExportOutlined,
   SearchOutlined,
-  BulbOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
   SyncOutlined,
@@ -21,7 +22,6 @@ import {
   CopyOutlined,
   DeploymentUnitOutlined,
   CloseOutlined,
-  GlobalOutlined,
 } from '@ant-design/icons';
 import Sidebar from './components/Sidebar';
 import BookmarkPanel from './components/BookmarkPanel';
@@ -32,6 +32,7 @@ import { useStore } from './store';
 import { libraryPreviewState } from './library-presentation';
 import { useI18n } from './i18n';
 import Splitter from './components/Splitter';
+import WindowControls from './components/WindowControls';
 import { LIST_PANE, SIDER_PANE, SIDER_COLLAPSED_KEY, loadPane, savePane } from './layout';
 
 // 弹窗/面板按需懒加载：仅在打开时才加载对应代码块，缩小启动主包、加快冷启动。
@@ -170,6 +171,12 @@ export default function App(): React.ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const searchRef = useRef<InputRef>(null);
+  // 菜单命令在挂载时只订阅一次，处理函数每次渲染更新，保证读到最新状态。
+  const menuHandler = useRef<(cmd: string) => void>(() => undefined);
+  useEffect(() => window.api.on('menu:command', (cmd: string) => menuHandler.current(cmd)), []);
+  useEffect(() => { void window.api.win.setChrome(lang, dark); }, [lang, dark]);
+
   const entered = license.activated || trial;
   useEffect(() => {
     if (!entered) return;
@@ -239,6 +246,44 @@ export default function App(): React.ReactElement {
     if (r) message.success(t('header.syncDone', { pushed: r.pushed, pulled: r.pulled }));
   };
 
+  const showAbout = async (): Promise<void> => {
+    const version = await window.api.app.version();
+    modal.info({ title: t('header.appName'), content: `${lang === 'zh' ? '版本' : 'Version'} ${version}`, okText: t('common.ok') });
+  };
+  const menuActions: Record<string, () => unknown> = {
+    'bookmark.new': () => setAddOpen(true),
+    'import.paste': () => setPasteOpen(true),
+    'import.html': () => doImport('html'),
+    'import.json': () => doImport('json'),
+    'import.csv': () => doImport('csv'),
+    'import.yaml': () => doImport('yaml'),
+    'export.html': () => doExport('html'),
+    'export.json': () => doExport('json'),
+    'backup.create': async () => { const r = await window.api.io.backup(); if (r) message.success(t('header.exportedTo', { path: r.path })); },
+    'settings.open': () => setSettingsOpen(true),
+    'search.focus': () => searchRef.current?.focus({ cursor: 'all' }),
+    'palette.open': () => setCmdOpen(true),
+    'view.card': () => setView('card'),
+    'view.list': () => setView('list'),
+    'sidebar.toggle': toggleSider,
+    'theme.toggle': toggleDark,
+    'lang.toggle': () => setLang(lang === 'zh' ? 'en' : 'zh'),
+    'graph.open': () => setGraphOpen(true),
+    'stats.open': () => setStatsOpen(true),
+    'tools.checkLinks': checkLinks,
+    'tools.dedupe': dedupe,
+    'tools.smartFolders': () => setSmartOpen(true),
+    'assistant.open': () => setAiOpen(true),
+    'sync.run': doSync,
+    'help.checkUpdate': async () => { await window.api.app.checkUpdate(); message.info(lang === 'zh' ? '正在检查更新…' : 'Checking for updates…'); },
+    'help.about': showAbout,
+  };
+  menuHandler.current = (cmd) => {
+    // 未进入主界面（启动中 / 激活页）时菜单命令没有可操作的对象。
+    if (initializing || initError || !entered) return;
+    Promise.resolve(menuActions[cmd]?.()).catch((e) => message.error(String(e?.message ?? e)));
+  };
+
   if (initializing || initError) return <div className="zc-startup"><div className="zc-logo-badge">智</div><h2>{initError ? '启动失败' : '正在打开知识库…'}</h2>{initError && <><p>{initError}</p><Button onClick={() => window.location.reload()}>重新加载</Button></>}</div>;
 
   if (!license.activated && !trial) {
@@ -249,7 +294,19 @@ export default function App(): React.ReactElement {
 
   return (
     <div className={`zc-shell ${dark ? 'zc-dark' : ''}`}>
-      <div className="zc-header">
+      <div className={`zc-header ${window.api.platform === 'darwin' ? 'is-mac' : ''}`}>
+        {window.api.platform !== 'darwin' && (
+          <Tooltip title={lang === 'zh' ? '应用菜单' : 'Application menu'}>
+            <Button
+              type="text"
+              className="zc-menu-button"
+              aria-label={lang === 'zh' ? '应用菜单' : 'Application menu'}
+              aria-haspopup="menu"
+              icon={<MenuOutlined />}
+              onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); void window.api.win.popupMenu(r.left, r.bottom + 2); }}
+            />
+          </Tooltip>
+        )}
         <div className="zc-logo">
           <span className="zc-logo-badge">智</span>
           <span>{t('header.appName')}</span>
@@ -257,6 +314,7 @@ export default function App(): React.ReactElement {
         <Input
           allowClear
           prefix={<SearchOutlined />}
+          ref={searchRef}
           placeholder={t('header.searchPlaceholder')}
           style={{ maxWidth: 420 }}
           value={keyword}
@@ -338,6 +396,7 @@ export default function App(): React.ReactElement {
             <Button icon={<ImportOutlined />}>{t('header.importExport')}</Button>
           </Dropdown>
         </Space>
+        <WindowControls lang={lang} />
       </div>
       <div className="zc-commandbar">
         <Tooltip title={`${lang === 'zh' ? (siderCollapsed ? '显示侧栏' : '隐藏侧栏') : (siderCollapsed ? 'Show sidebar' : 'Hide sidebar')} (Ctrl+B)`}>
@@ -374,14 +433,6 @@ export default function App(): React.ReactElement {
           </Tooltip>
           <Tooltip title={lastSyncAt ? t('header.lastSyncTip', { time: new Date(lastSyncAt).toLocaleString() }) : t('header.syncTip')}>
             <Button icon={<SyncOutlined spin={syncing} />} onClick={doSync} />
-          </Tooltip>
-          <Tooltip title={t('header.darkTip')}>
-            <Button icon={<BulbOutlined />} onClick={toggleDark} />
-          </Tooltip>
-          <Tooltip title={t('header.langTip')}>
-            <Button icon={<GlobalOutlined />} onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}>
-              {lang === 'zh' ? 'EN' : '中'}
-            </Button>
           </Tooltip>
           <Tooltip title={license.activated ? t('header.licensedTip', { email: license.email ?? '' }) : t('header.trialTip')}>
             <Badge dot={!license.activated} color="orange">
