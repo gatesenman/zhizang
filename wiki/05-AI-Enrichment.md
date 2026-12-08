@@ -69,7 +69,7 @@ export const netFetch: typeof fetch = (input, init) => net.fetch(input, init) as
 
 ## LLM 配置（自定义 KEY）
 
-配置结构 `LlmConfig`（存于本地 `settings` 表，UI 在 `SettingsModal.tsx`）：
+配置结构 `LlmConfig`（存于本地 `settings` 表，UI 在 `SettingsView.tsx`）：
 
 ```ts
 { provider, baseUrl, apiKey, model, temperature, concurrency, enabled }
@@ -99,7 +99,7 @@ export const netFetch: typeof fetch = (input, init) => net.fetch(input, init) as
 ## 相关源码
 
 - `apps/desktop/src/main/enrich.ts`
-- `apps/desktop/src/renderer/src/components/AIPanel.tsx` / `SettingsModal.tsx`
+- `apps/desktop/src/renderer/src/components/AIPanel.tsx` / `SettingsView.tsx`
 - `packages/shared/src/types.ts`（`LlmConfig` / `LLM_PRESETS` / `AiEnrichResult`）
 
 

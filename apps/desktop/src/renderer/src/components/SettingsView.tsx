@@ -2,13 +2,14 @@ import LicenseSettings from './LicenseSettings';
 import { cleanIpcError } from '../util';
 import { useStore } from '../store';
 import React, { useEffect, useState } from 'react';
-import { Modal, Form, Select, Input, Switch, Slider, InputNumber, Button, Typography, App as AntApp, Tabs, Alert, Space } from 'antd';
+import { Form, Select, Input, Switch, Slider, InputNumber, Button, Typography, App as AntApp, Alert, Space, Menu } from 'antd';
 import { LLM_PRESETS, EMBEDDING_PRESETS } from '@zhicang/shared/types';
 import type { LlmConfig, EmbeddingConfig } from '@zhicang/shared/types';
 import { useI18n, translate, getLang, type Lang } from '../i18n';
 import { SHORTCUTS, formatKeys } from '../shortcuts';
+import ViewHeader from './ViewHeader';
 
-export default function SettingsModal({ open, onClose, initialTab = 'general' }: { open: boolean; onClose: () => void; initialTab?: string }): React.ReactElement {
+export default function SettingsView(): React.ReactElement {
   const { message } = AntApp.useApp();
   const { t, lang, setLang } = useI18n();
   const platform = typeof window !== 'undefined' && window.api ? window.api.platform : 'linux';
@@ -33,27 +34,25 @@ export default function SettingsModal({ open, onClose, initialTab = 'general' }:
   const [updateUrl, setUpdateUrl] = useState('');
   const [available, setAvailable] = useState(false);
   const [checking, setChecking] = useState<boolean>(false);
-  const [activeTab, setActiveTab] = useState(initialTab);
+  const settingsTab = useStore((s) => s.settingsTab);
+  const setAppView = useStore((s) => s.setAppView);
 
   useEffect(() => {
-    if (open) {
-      setActiveTab(initialTab);
-      window.api.settings.getLlm().then(setCfg);
-      window.api.bridge.status().then((s) => {
-        setBridgeEnabled(s.enabled);
-        setBridgeState(s.error || (s.running ? '桥接正在运行' : '桥接未运行'));
-        setBridgePort(s.port);
-        setBridgeToken(s.token || '');
-      });
-      window.api.graph.getConfig().then(setEmb);
-      window.api.sync.getConfig().then(setAutoSync);
-      window.api.app.version().then(setAppVersion);
-      window.api.app.dataPath().then(setDataPath);
-      window.api.sync.status().then((s) => setSyncError(s.lastError));
-      window.api.settings.get('update_enabled').then((v) => setUpdateEnabled(v === '1'));
-      window.api.settings.get('update_url').then((v) => setUpdateUrl(v || ''));
-    }
-  }, [open, initialTab]);
+    window.api.settings.getLlm().then(setCfg);
+    window.api.bridge.status().then((s) => {
+      setBridgeEnabled(s.enabled);
+      setBridgeState(s.error || (s.running ? '桥接正在运行' : '桥接未运行'));
+      setBridgePort(s.port);
+      setBridgeToken(s.token || '');
+    });
+    window.api.graph.getConfig().then(setEmb);
+    window.api.sync.getConfig().then(setAutoSync);
+    window.api.app.version().then(setAppVersion);
+    window.api.app.dataPath().then(setDataPath);
+    window.api.sync.status().then((s) => setSyncError(s.lastError));
+    window.api.settings.get('update_enabled').then((v) => setUpdateEnabled(v === '1'));
+    window.api.settings.get('update_url').then((v) => setUpdateUrl(v || ''));
+  }, []);
 
   // 订阅主进程推送的更新状态
   useEffect(() => {
@@ -129,7 +128,7 @@ export default function SettingsModal({ open, onClose, initialTab = 'general' }:
       await window.api.sync.setConfig(autoSync);
       await window.api.settings.set('update_url', updateUrl.trim());
       await window.api.settings.set('update_enabled', updateEnabled ? '1' : '0');
-      message.success(t('settings.saved')); onClose();
+      message.success(t('settings.saved'));
     } catch (e) { message.error(cleanIpcError(e)); }
     finally { setSaving(false); }
   };
@@ -333,27 +332,39 @@ export default function SettingsModal({ open, onClose, initialTab = 'general' }:
   );
 
   const tabItems = [
-    { key: 'general', label: t('settings.tabGeneral'), children: tabGeneral },
-    { key: 'license', label: '授权 / 云服务', children: <LicenseSettings /> },
-    { key: 'ai', label: t('settings.tabAi'), children: tabAi },
-    { key: 'graph', label: t('settings.tabGraph'), children: tabGraph },
-    { key: 'network', label: t('settings.tabNetwork'), children: tabNetwork },
-    { key: 'shortcuts', label: t('settings.tabShortcuts'), children: tabShortcuts },
+    { key: 'general', label: t('settings.tabGeneral') },
+    { key: 'license', label: t('settings.tabLicense') },
+    { key: 'ai', label: t('settings.tabAi') },
+    { key: 'graph', label: t('settings.tabGraph') },
+    { key: 'network', label: t('settings.tabNetwork') },
+    { key: 'shortcuts', label: t('settings.tabShortcuts') },
   ];
+  const content = settingsTab === 'license' ? <LicenseSettings />
+    : settingsTab === 'ai' ? tabAi
+      : settingsTab === 'graph' ? tabGraph
+        : settingsTab === 'network' ? tabNetwork
+          : settingsTab === 'shortcuts' ? tabShortcuts
+            : tabGeneral;
 
   return (
-    <Modal
-      title={t('settings.title')}
-      open={open}
-      onCancel={onClose}
-      onOk={save}
-      confirmLoading={saving}
-      okText={t('common.save')}
-      cancelText={t('common.cancel')}
-      width={600}
-      styles={{ body: { paddingTop: 0 } }}
-    >
-      <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} size="small" style={{ marginTop: -8 }} />
-    </Modal>
+    <>
+      <ViewHeader
+        title={t('settings.title')}
+        onBack={() => setAppView('library')}
+        extra={<Button type="primary" loading={saving} onClick={() => void save()}>{t('common.save')}</Button>}
+      />
+      <div className="zc-settings-layout">
+        <Menu
+          className="zc-settings-menu"
+          mode="inline"
+          selectedKeys={[settingsTab]}
+          items={tabItems}
+          onClick={({ key }) => setAppView('settings', key)}
+        />
+        <div className="zc-settings-scroll">
+          <div className="zc-settings-content">{content}</div>
+        </div>
+      </div>
+    </>
   );
 }
