@@ -81,7 +81,7 @@ erDiagram
 - **smart_folders**：智能文件夹仅存规则（`rule` 为 JSON 的 `SmartFolderRule`），查询时动态过滤，不落实体关系。规则维度：关键词、标签（任一）、域名、分类、星标、已读状态、`status`（含 `dead` 失效链接）、`recentDays`（最近 N 天新增）、`hasAi`（是否已 AI 富化，对应 `ai_state='done'`）。
 - **snapshots**：离线正文存档（图片内联 data URI 的完整 HTML）。
 - **visits**：访问明细，用于统计热力图与「最常访问」。
-- **settings**：键值表，存大模型配置、桥接端口、后端地址、设备盐、许可证 token、嵌入配置（key=`embedding`）、自动同步开关/间隔、首启引导标记（key=`onboarded`）等。
+- **settings**：键值表，存大模型配置、桥接端口、后端地址、设备盐、许可证 token、嵌入配置（key=`embedding`）、自动同步开关/间隔、首启引导标记（key=`onboarded`）、全局快速收藏快捷键（key=`quick_capture_shortcut`，空字符串表示停用）及关闭到托盘设置（key=`close_to_tray`，`'1'`/`'0'`）等。托盘的自动同步暂停状态仅驻留内存，不写入此表。
 - **categories**：分类目录，支持多级（`parent_id` 自引用）。初始化仅种入唯一系统分类「未分类」；首次进入由 `OnboardingModal` 按角色调 `seedRolePreset()` 生成多级目录；`applyCategoryTree(nodes, parentId)` 递归落地分类树并保留层级（同名同父去重），供角色预设与 YAML 树导入复用。早期版本曾种入「稍后读 / 我的收藏」系统分类（与顶部导航语义重复），现由 `migrateLegacySystemCategories()` 幂等移除（其下收藏与子目录上提为未分类）。目录为纯粹分类树：支持新增下级 / 新增同级 / 重命名 / 删除，及**跨层级拖拽**（`moveCategory` 改父级 + `reorderCategories` 重排同级）。`deleteCategory(id)` 删除时把其下收藏与直接子目录**上提到上级**（顶级则归为未分类），不留悬空。点击目录时 `buildWhere()` 按 `categorySubtreeIds()` 展开为「自身 + 所有子孙」的 `category_id IN (...)`，与侧栏聚合计数一致。
 - **embeddings**：知识图谱 / 语义检索的向量缓存。每条收藏一行，`vec` 为 `Float32Array` 序列化的小端 BLOB（`dim` 维），`model` 记录来源（如 `local:Xenova/bge-small-zh-v1.5`、`api:text-embedding-3-small`），随收藏删除级联清理。检索时按余弦相似度 Top-K。
 

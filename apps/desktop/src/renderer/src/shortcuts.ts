@@ -54,6 +54,53 @@ export function formatKeys(keys: string, platform: string): string {
   return keys.split(/\s+\/\s+/).map(formatChord).join(' / ');
 }
 
+export function acceleratorFromKeyEvent(
+  e: { key: string; code: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean },
+  platform: string,
+): string | null {
+  const functionKey = /^F(?:[1-9]|1\d|2[0-4])$/.test(e.key)
+    ? e.key
+    : /^F(?:[1-9]|1\d|2[0-4])$/.test(e.code) ? e.code : null;
+  const arrows: Record<string, string> = {
+    ArrowUp: 'Up',
+    ArrowDown: 'Down',
+    ArrowLeft: 'Left',
+    ArrowRight: 'Right',
+  };
+  let key: string | null = null;
+  if (/^Key[A-Z]$/i.test(e.code)) key = e.code.slice(3).toUpperCase();
+  else if (/^Digit[0-9]$/.test(e.code)) key = e.code.slice(5);
+  else if (functionKey) key = functionKey;
+  else if (e.code === 'Space' || e.key === ' ' || e.key === 'Spacebar') key = 'Space';
+  else key = arrows[e.code] ?? arrows[e.key] ?? null;
+  if (!key) return null;
+  if (!functionKey && !e.ctrlKey && !e.metaKey && !e.altKey) return null;
+
+  const modifiers: string[] = [];
+  if (platform === 'darwin') {
+    if (e.metaKey) modifiers.push('Command');
+    if (e.ctrlKey) modifiers.push('Control');
+  } else {
+    if (e.ctrlKey) modifiers.push('CommandOrControl');
+    if (e.metaKey) modifiers.push('Super');
+  }
+  if (e.altKey) modifiers.push('Alt');
+  if (e.shiftKey) modifiers.push('Shift');
+  return [...modifiers, key].join('+');
+}
+
+export function formatAccelerator(accelerator: string, platform: string): string {
+  const normalized = accelerator
+    .replace(/CommandOrControl/g, 'Mod')
+    .replace(/\bCommand\b/g, 'Mod')
+    .replace(/\bControl\b/g, 'Ctrl')
+    .replace(/\bUp\b/g, '↑')
+    .replace(/\bDown\b/g, '↓')
+    .replace(/\bLeft\b/g, '←')
+    .replace(/\bRight\b/g, '→');
+  return formatKeys(normalized, platform);
+}
+
 export function isEditableTarget(el: EventTarget | null): boolean {
   if (typeof Element === 'undefined' || !(el instanceof Element)) return false;
   return el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .ant-select, .zc-note-editor, [role="combobox"], webview') != null;

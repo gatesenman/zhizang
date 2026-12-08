@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatKeys, listKeyAction } from '../src/renderer/src/shortcuts';
+import { acceleratorFromKeyEvent, formatAccelerator, formatKeys, listKeyAction } from '../src/renderer/src/shortcuts';
 
 const event = (key: string, patch: Partial<{ ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }> = {}) => ({
   key,
@@ -58,4 +58,31 @@ test('快捷键显示：按平台替换修饰键', () => {
   assert.equal(formatKeys('Shift+↑ / Shift+↓', 'linux'), 'Shift+↑ / Shift+↓');
   assert.equal(formatKeys('Mod+/', 'darwin'), '⌘/');
   assert.equal(formatKeys('Mod+/', 'linux'), 'Ctrl+/');
+});
+
+test('全局快捷键录制：按物理键码与平台生成 Electron accelerator', () => {
+  const key = (patch: Partial<{ key: string; code: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({
+    key: '',
+    code: '',
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    ...patch,
+  });
+  assert.equal(acceleratorFromKeyEvent(key({ key: 's', code: 'KeyS', ctrlKey: true, altKey: true }), 'linux'), 'CommandOrControl+Alt+S');
+  assert.equal(acceleratorFromKeyEvent(key({ key: 's', code: 'KeyS', metaKey: true }), 'darwin'), 'Command+S');
+  assert.equal(acceleratorFromKeyEvent(key({ key: '1', code: 'Digit1', ctrlKey: true }), 'win32'), 'CommandOrControl+1');
+  assert.equal(acceleratorFromKeyEvent(key({ key: 'F12', code: 'F12' }), 'linux'), 'F12');
+  assert.equal(acceleratorFromKeyEvent(key({ key: 'ArrowLeft', code: 'ArrowLeft', altKey: true }), 'linux'), 'Alt+Left');
+  assert.equal(acceleratorFromKeyEvent(key({ key: ' ', code: 'Space', ctrlKey: true }), 'linux'), 'CommandOrControl+Space');
+  assert.equal(acceleratorFromKeyEvent(key({ key: 's', code: 'KeyS', shiftKey: true }), 'linux'), null);
+  assert.equal(acceleratorFromKeyEvent(key({ key: 'Control', code: 'ControlLeft', ctrlKey: true }), 'linux'), null);
+  assert.equal(acceleratorFromKeyEvent(key({ key: 'F25', code: 'F25' }), 'linux'), null);
+});
+
+test('全局快捷键显示：转换成当前平台的组合提示', () => {
+  assert.equal(formatAccelerator('CommandOrControl+Alt+S', 'darwin'), '⌘⌥S');
+  assert.equal(formatAccelerator('CommandOrControl+Alt+S', 'linux'), 'Ctrl+Alt+S');
+  assert.equal(formatAccelerator('Alt+Left', 'win32'), 'Alt+←');
 });

@@ -980,8 +980,14 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
 .zc-settings-scroll { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; padding: 20px 24px; }
 .zc-settings-content { width: 100%; max-width: 720px; margin: 0 auto; }
 .zc-settings-content .zc-shortcuts-settings { max-height: none; overflow: visible; }
+.zc-global-shortcut-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.zc-global-shortcut-row > .ant-typography { flex: 1 1 180px; }
+.zc-global-shortcut-row > .ant-input { flex: 1 1 180px; max-width: 280px; }
+.zc-shortcut-group > .ant-alert { margin-top: 10px; }
 .zc-sider { display: flex; flex-direction: column; overflow: hidden; }
 .zc-sider-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .zc-sider-footer { flex: 0 0 auto; padding-top: 8px; border-top: 1px solid var(--zc-line); background: var(--zc-surface); }
 .zc-cover-visual.has-image .zc-cover-ph-letter,
 .zc-cover-visual.has-image .zc-cover-ph-content { display: none; }
+.zc-drop-overlay { position: fixed; z-index: 950; inset: 0; display: grid; place-items: center; background: var(--zc-hover-strong); pointer-events: none; }
+.zc-drop-overlay > span { padding: 14px 22px; border: 1px dashed var(--zc-line); border-radius: 12px; background: var(--zc-surface); box-shadow: var(--zc-shadow); color: var(--zc-ink); font-size: 16px; font-weight: 600; }

@@ -10,6 +10,26 @@ import type {
 } from '@zhicang/shared';
 
 type ThemeMode = 'light' | 'dark' | 'system';
+type QuickCaptureStatus = {
+  ok: boolean;
+  accelerator: string;
+  error?: 'conflict' | 'invalid';
+};
+type QuickCaptureConfig = {
+  shortcut: string;
+  defaultShortcut: string;
+  status: QuickCaptureStatus;
+  closeToTray: boolean;
+};
+
+function on(channel: 'capture:status', cb: (payload: QuickCaptureStatus) => void): () => void;
+function on(channel: 'capture:reveal', cb: (payload: number) => void): () => void;
+function on(channel: string, cb: (payload: any) => void): () => void;
+function on(channel: string, cb: (payload: any) => void): () => void {
+  const listener = (_e: unknown, payload: any): void => cb(payload);
+  ipcRenderer.on(channel, listener);
+  return (): void => { ipcRenderer.removeListener(channel, listener); };
+}
 
 const api = {
   categories: {
@@ -82,6 +102,13 @@ const api = {
     setConfig: (cfg: { enabled?: boolean; intervalMin?: number }) =>
       ipcRenderer.invoke('sync:setConfig', cfg),
   },
+  capture: {
+    getConfig: (): Promise<QuickCaptureConfig> => ipcRenderer.invoke('capture:getConfig'),
+    setShortcut: (accelerator: string): Promise<QuickCaptureStatus> =>
+      ipcRenderer.invoke('capture:setShortcut', accelerator),
+    setCloseToTray: (enabled: boolean): Promise<boolean> =>
+      ipcRenderer.invoke('capture:setCloseToTray', enabled),
+  },
   ai: {
     status: () => ipcRenderer.invoke('ai:status'),
     ask: (question: string) => ipcRenderer.invoke('ai:ask', question),
@@ -149,11 +176,7 @@ const api = {
       ipcRenderer.invoke('window:setChrome', lang, dark, mode),
   },
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
-  on: (channel: string, cb: (payload: any) => void) => {
-    const listener = (_e: unknown, payload: any) => cb(payload);
-    ipcRenderer.on(channel, listener);
-    return (): void => { ipcRenderer.removeListener(channel, listener); };
-  },
+  on,
 };
 
 contextBridge.exposeInMainWorld('api', api);

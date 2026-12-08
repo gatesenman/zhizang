@@ -143,6 +143,15 @@ export function getSyncConfig(): SyncConfig {
 }
 
 let autoTimer: ReturnType<typeof setInterval> | null = null;
+let syncPaused = false;
+
+export function setSyncPaused(value: boolean): void {
+  syncPaused = value;
+}
+
+export function isSyncPaused(): boolean {
+  return syncPaused;
+}
 
 // 启动 / 重启定时器：仅在开启时生效；每次执行前由 runSync 校验是否已激活。
 // 返回当前生效配置，供设置页回显。变更间隔或开关后调用即可热更新。
@@ -156,6 +165,7 @@ export function scheduleAutoSync(): SyncConfig {
   const ms = cfg.intervalMin * 60 * 1000;
   autoTimer = setInterval(() => {
     // 未激活 / 网络异常时静默跳过，不打断用户。
+    if (isSyncPaused()) return;
     runSync().catch(() => undefined);
   }, ms);
   if (autoTimer.unref) autoTimer.unref();
@@ -176,5 +186,5 @@ export function setSyncConfig(cfg: Partial<SyncConfig>): SyncConfig {
 // app 启动时调用：若已开启自动同步则先尝试同步一次，并启动定时器。
 export function initAutoSync(): void {
   const cfg = scheduleAutoSync();
-  if (cfg.enabled) runSync().catch(() => undefined);
+  if (cfg.enabled && !isSyncPaused()) runSync().catch(() => undefined);
 }
