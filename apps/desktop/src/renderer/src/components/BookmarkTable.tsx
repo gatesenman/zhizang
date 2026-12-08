@@ -28,7 +28,7 @@ interface BookmarkTableProps {
   isTrash: boolean;
   onItemClick: (event: React.MouseEvent, bookmark: Bookmark) => void;
   onItemMouseDown: (event: React.MouseEvent) => void;
-  onKeyboardOpen: (bookmark: Bookmark) => void;
+  onPreview: (bookmark: Bookmark) => void;
 }
 
 const RESIZABLE_COLUMNS = [
@@ -57,7 +57,7 @@ interface RowProps {
   categories: { id: number; name: string }[];
   onItemClick: BookmarkTableProps['onItemClick'];
   onItemMouseDown: BookmarkTableProps['onItemMouseDown'];
-  onKeyboardOpen: BookmarkTableProps['onKeyboardOpen'];
+  onPreview: BookmarkTableProps['onPreview'];
   onToggleSelect: (id: number) => void;
 }
 
@@ -70,14 +70,14 @@ const BookmarkTableRow = React.memo(function BookmarkTableRow({
   categories,
   onItemClick,
   onItemMouseDown,
-  onKeyboardOpen,
+  onPreview,
   onToggleSelect,
 }: RowProps): React.ReactElement {
   const run = useItemActions();
   const { t, lang } = useI18n();
   const fullDate = b.createdAt ? new Date(b.createdAt).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US') : '';
   return (
-    <BookmarkContextMenu b={b} categories={categories} isTrash={isTrash} run={run}>
+    <BookmarkContextMenu b={b} categories={categories} isTrash={isTrash} run={run} onPreview={() => onPreview(b)}>
       <div
         className={`zc-table-row ${selected ? 'selected' : ''} ${picked ? 'picked' : ''}`}
         data-bookmark-id={b.id}
@@ -93,12 +93,6 @@ const BookmarkTableRow = React.memo(function BookmarkTableRow({
         }}
         onMouseDown={onItemMouseDown}
         onClick={(e) => onItemClick(e, b)}
-        onKeyDown={(e) => {
-          if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-            e.preventDefault();
-            onKeyboardOpen(b);
-          }
-        }}
       >
         <div className="zc-table-cell zc-table-check-cell" role="cell">
           <Checkbox
@@ -147,7 +141,7 @@ export default function BookmarkTable({
   isTrash,
   onItemClick,
   onItemMouseDown,
-  onKeyboardOpen,
+  onPreview,
 }: BookmarkTableProps): React.ReactElement {
   const query = useStore((s) => s.query);
   const setQuery = useStore((s) => s.setQuery);
@@ -291,7 +285,7 @@ export default function BookmarkTable({
             categories={categories}
             onItemClick={onItemClick}
             onItemMouseDown={onItemMouseDown}
-            onKeyboardOpen={onKeyboardOpen}
+            onPreview={onPreview}
             onToggleSelect={toggleSelect}
           />
         ))}

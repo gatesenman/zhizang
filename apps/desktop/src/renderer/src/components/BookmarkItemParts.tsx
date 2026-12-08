@@ -1,5 +1,5 @@
 import React from 'react';
-import { Tag, Tooltip, Dropdown, App as AntApp } from 'antd';
+import { Tag, Tooltip, Dropdown, Input, App as AntApp } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   ReloadOutlined,
@@ -14,11 +14,16 @@ import {
   SaveOutlined,
   WarningFilled,
   UndoOutlined,
+  EyeOutlined,
+  CopyOutlined,
+  TagsOutlined,
+  EditOutlined,
 } from '@ant-design/icons';
 import type { Bookmark } from '@zhicang/shared';
 import { useStore } from '../store';
 import { tagColor, domainOf, faviconCandidates } from '../util';
 import { useI18n, type Translate } from '../i18n';
+import { formatKeys } from '../shortcuts';
 
 export function Favicon({ b, size = 18 }: { b: Bookmark; size?: number }): React.ReactElement {
   const style = { width: size, height: size };
@@ -50,6 +55,7 @@ export function contextMenuItems(
   categories: { id: number; name: string }[],
   isTrash: boolean,
   t: Translate,
+  platform: string,
 ): MenuProps['items'] {
   if (isTrash) {
     return [
@@ -57,12 +63,17 @@ export function contextMenuItems(
       { key: 'delete', icon: <DeleteOutlined />, label: t('bookmark.deleteForever'), danger: true },
     ];
   }
+  const hint = (keys: string): React.ReactElement => <kbd className="zc-shortcut-kbd">{formatKeys(keys, platform)}</kbd>;
   return [
-    { key: 'open', icon: <ExportOutlined />, label: t('bookmark.openInBrowser') },
+    { key: 'preview', icon: <EyeOutlined />, label: t('bookmark.preview'), extra: hint('Space') },
+    { key: 'open', icon: <ExportOutlined />, label: t('bookmark.openInBrowser'), extra: hint('Enter') },
+    { key: 'copy', icon: <CopyOutlined />, label: t('bookmark.copyLink') },
+    { type: 'divider' },
     {
       key: 'star',
       icon: b.favorite ? <StarFilled style={{ color: '#faad14' }} /> : <StarOutlined />,
       label: b.favorite ? t('bookmark.unstar') : t('bookmark.star'),
+      extra: hint('S'),
     },
     {
       key: 'pin',
@@ -84,24 +95,84 @@ export function contextMenuItems(
         ...categories.map((c) => ({ key: `move:${c.id}`, label: c.name })),
       ],
     },
+    { key: 'tag', icon: <TagsOutlined />, label: t('bookmark.addTag') },
+    { key: 'rename', icon: <EditOutlined />, label: t('bookmark.rename'), extra: hint('F2') },
     { key: 'snapshot', icon: <SaveOutlined />, label: t('bookmark.saveSnapshot') },
     { key: 'check', icon: <WarningFilled />, label: t('bookmark.checkLink') },
     { key: 'reenrich', icon: <ReloadOutlined />, label: t('bookmark.reenrich') },
     { type: 'divider' },
-    { key: 'delete', icon: <DeleteOutlined />, label: t('bookmark.moveToTrash'), danger: true },
+    { key: 'delete', icon: <DeleteOutlined />, label: t('bookmark.moveToTrash'), danger: true, extra: hint('Delete') },
   ];
 }
 
-export function useItemActions(): (key: string, b: Bookmark) => Promise<void> {
+export function useItemActions(): (key: string, b: Bookmark, onDelete?: () => Promise<void>) => Promise<void> {
   const { message, modal } = AntApp.useApp();
   const { t } = useI18n();
   const store = useStore;
-  return async (key, b) => {
+  return async (key, b, onDelete) => {
     const s = store.getState();
-    if (key === 'open') window.api.openExternal(b.url);
+    if (key === 'open') await window.api.openExternal(b.url);
     else if (key === 'star') await s.toggleFavorite(b);
     else if (key === 'pin') await s.togglePin(b);
     else if (key === 'read') await s.toggleRead(b);
+    else if (key === 'copy') {
+      try {
+        await navigator.clipboard.writeText(b.url);
+        message.success(t('bookmark.linkCopied'));
+      } catch {
+        message.error(t('bookmark.copyFailed'));
+      }
+    } else if (key === 'tag') {
+      let value = '';
+      let instance: ReturnType<typeof modal.confirm> | null = null;
+      const submit = async (): Promise<void> => {
+        if (!value.trim()) {
+          message.warning(t('bookmark.enterTag'));
+          return;
+        }
+        await window.api.bookmarks.addTag([b.id], value.trim());
+        await Promise.all([s.loadBookmarks(), s.loadTags()]);
+        message.success(t('bookmark.tagAdded'));
+      };
+      instance = modal.confirm({
+        title: t('bookmark.addTag'),
+        content: <Input autoFocus placeholder={t('toolbar.tagNamePlaceholder')} onChange={(e) => { value = e.target.value; }} onPressEnter={() => {
+          if (!value.trim()) return;
+          instance?.destroy();
+          void submit().catch((e) => message.error(String(e?.message ?? e)));
+        }} />,
+        autoFocusButton: null,
+        okText: t('toolbar.tagAdd'),
+        cancelText: t('common.cancel'),
+        onOk: submit,
+      });
+    } else if (key === 'rename') {
+      let value = b.title;
+      let instance: ReturnType<typeof modal.confirm> | null = null;
+      const submit = async (): Promise<void> => {
+        const title = value.trim();
+        if (!title) {
+          message.warning(t('bookmark.enterTitle'));
+          return;
+        }
+        const updated = await window.api.bookmarks.update(b.id, { title });
+        s.applyUpdatedBookmark(updated);
+        await s.loadBookmarks();
+        message.success(t('bookmark.renamed'));
+      };
+      instance = modal.confirm({
+        title: t('bookmark.rename'),
+        content: <Input autoFocus defaultValue={b.title} onChange={(e) => { value = e.target.value; }} onPressEnter={() => {
+          if (!value.trim()) return;
+          instance?.destroy();
+          void submit().catch((e) => message.error(String(e?.message ?? e)));
+        }} />,
+        autoFocusButton: null,
+        okText: t('common.save'),
+        cancelText: t('common.cancel'),
+        onOk: submit,
+      });
+    }
     else if (key === 'reenrich') {
       await window.api.bookmarks.reenrich(b.id);
       message.info(t('bookmark.queuedAi'));
@@ -137,11 +208,13 @@ export function useItemActions(): (key: string, b: Bookmark) => Promise<void> {
             await s.select(null);
             await Promise.all([s.loadBookmarks(), s.refreshSidebarCounts()]);
             message.success(t('bookmark.deletedForever'));
+            await onDelete?.();
           },
         });
         return;
       } else {
         await s.removeBookmark(b.id);
+        await onDelete?.();
       }
       message.success(t('bookmark.movedToTrash'));
     } else if (key.startsWith('move:')) {
@@ -192,19 +265,28 @@ export function TagChips({ tags, max = 4 }: { tags: string[]; max?: number }): R
 }
 
 export function BookmarkContextMenu({
-  b, categories, isTrash, run, children,
+  b, categories, isTrash, run, onPreview, children,
 }: {
   b: Bookmark;
   categories: { id: number; name: string }[];
   isTrash: boolean;
   run: (key: string, b: Bookmark) => Promise<void>;
+  onPreview?: () => void;
   children: React.ReactElement;
 }): React.ReactElement {
   const { t } = useI18n();
+  const platform = typeof window !== 'undefined' && window.api ? window.api.platform : 'linux';
   return (
     <Dropdown
       trigger={['contextMenu']}
-      menu={{ items: contextMenuItems(b, categories, isTrash, t), onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); void run(key, b); } }}
+      menu={{
+        items: contextMenuItems(b, categories, isTrash, t, platform),
+        onClick: ({ key, domEvent }) => {
+          domEvent.stopPropagation();
+          if (key === 'preview') onPreview?.();
+          else void run(key, b);
+        },
+      }}
     >
       {children}
     </Dropdown>

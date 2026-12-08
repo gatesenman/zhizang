@@ -25,6 +25,8 @@ const api = {
   tags: {
     list: () => ipcRenderer.invoke('tags:list'),
     counts: () => ipcRenderer.invoke('tags:counts'),
+    rename: (oldName: string, newName: string) => ipcRenderer.invoke('tags:rename', oldName, newName),
+    remove: (name: string) => ipcRenderer.invoke('tags:delete', name),
   },
   bookmarks: {
     saveNotes: (id: number, notes: string, expectedNotes: string): Promise<{ bookmark: Bookmark; conflict: boolean }> => ipcRenderer.invoke('bookmarks:saveNotes', id, notes, expectedNotes),

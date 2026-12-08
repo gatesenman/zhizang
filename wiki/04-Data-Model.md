@@ -91,6 +91,7 @@ erDiagram
 - 索引：`idx_bookmarks_list(deleted_at, pinned DESC, created_at DESC)` 让默认列表按索引顺序取一页；`idx_bookmark_tags_tag(tag_id)` 支撑标签筛选与计数；`idx_bookmarks_updated(updated_at)` 支撑增量同步。均为 `CREATE INDEX IF NOT EXISTS`，老库启动时自动补建。
 - 预编译语句：`db.ts` 内静态 SQL 统一走 `prep()` 缓存；占位符数量可变的动态 SQL 仍用 `db.prepare`，避免缓存无界增长。`initDb()` 重新打开库时清空缓存。
 - 标签读取：列表、导出、`changedSince`、`listBookmarksForGraph`、`nextPendingBookmarks` 通过 `tagsByBookmark()` 每 500 条一次查询取回标签，不再逐条查询。
+- 标签维护：preload 的 `tags.rename(oldName, newName)` / `tags.remove(name)` 分别调用 `tags:rename` / `tags:delete`。`renameTag()` 修剪名称，在一个事务内重命名或将旧标签关联合并到已存在的新标签；`deleteTag()` 删除标签并级联清理关联。两者都会递增受影响收藏的 `updated_at` 并重建其 FTS 行；行为由 `test/library.test.ts` 覆盖。
 - 全文索引：`updateBookmark` 仅在 `title / description / contentExcerpt / tags` 变化时重写 `fts_bookmarks` 行（`url` 不能经它修改；`notes` 不在全文索引内，由 LIKE 检索）；星标、已读、AI 状态、探活结果等更新不触碰索引。
 - 批量写入：HTML / CSV 导入整批在一个事务内完成；`upsertEmbeddings()` 一批向量一个事务。
 - `dataVersion()` 返回「库打开代次 + `total_changes()`」，任何写入都会变化，供只读缓存（如词法索引）判断是否过期。

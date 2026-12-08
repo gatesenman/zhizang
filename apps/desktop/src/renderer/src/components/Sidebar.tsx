@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Typography, Tag as AntTag, Modal, Input, Dropdown, Tooltip, App as AntApp } from 'antd';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Typography, Tag as AntTag, Modal, Input, Dropdown, Tooltip, App as AntApp, type InputRef } from 'antd';
 import {
   FolderOutlined,
   StarOutlined,
@@ -20,6 +20,7 @@ import { useStore, type NavKey } from '../store';
 import type { Category } from '@zhicang/shared';
 import { tagColor } from '../util';
 import { useI18n } from '../i18n';
+import { formatKeys } from '../shortcuts';
 
 const DND_MIME = 'application/zhicang-ids';
 const CAT_MIME = 'application/zhicang-cat';
@@ -43,6 +44,7 @@ function NavItem({
   extra,
   indent = 0,
   leading,
+  categoryId,
 }: {
   active: boolean;
   icon: React.ReactNode;
@@ -56,6 +58,7 @@ function NavItem({
   extra?: React.ReactNode;
   indent?: number;
   leading?: React.ReactNode;
+  categoryId?: number;
 }): React.ReactElement {
   const [over, setOver] = useState(false);
   const acceptsDrop = !!onDrop || !!onCategoryDrop;
@@ -66,6 +69,7 @@ function NavItem({
       aria-pressed={active}
       onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onClick(); } }}
       className={`zc-nav-item ${active ? 'active' : ''} ${over ? 'dragover' : ''}`}
+      data-category-id={categoryId}
       style={indent ? { paddingLeft: 8 + indent * 14 } : undefined}
       onClick={onClick}
       draggable={draggable}
@@ -132,6 +136,7 @@ function CatGap({ indent, onDropCategory }: { indent: number; onDropCategory: (d
 export default function Sidebar(): React.ReactElement {
   const { message, modal } = AntApp.useApp();
   const { t } = useI18n();
+  const platform = typeof window !== 'undefined' && window.api ? window.api.platform : 'linux';
   const categories = useStore((s) => s.categories);
   const categoryCounts = useStore((s) => s.categoryCounts);
   const tags = useStore((s) => s.tags);
@@ -143,10 +148,13 @@ export default function Sidebar(): React.ReactElement {
   const setNav = useStore((s) => s.setNav);
   const toggleTagFilter = useStore((s) => s.toggleTagFilter);
   const loadCategories = useStore((s) => s.loadCategories);
+  const loadTags = useStore((s) => s.loadTags);
+  const loadBookmarks = useStore((s) => s.loadBookmarks);
   const loadSmartFolders = useStore((s) => s.loadSmartFolders);
 
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
+  const newCategoryInputRef = useRef<InputRef>(null);
   // 父分类默认折叠，仅记录被用户展开的节点，避免侧栏一次铺开过长
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
 
@@ -194,19 +202,25 @@ export default function Sidebar(): React.ReactElement {
 
   const addSiblingCategory = (parentId: number | null): void => {
     let val = '';
-    modal.confirm({
+    let instance: ReturnType<typeof modal.confirm> | null = null;
+    const submit = async (): Promise<void> => {
+      if (!val.trim()) return;
+      await window.api.categories.create(val.trim(), parentId);
+      await loadCategories();
+      message.success(t('sidebar.siblingCreated'));
+    };
+    instance = modal.confirm({
       title: t('sidebar.siblingTitle'),
       icon: <PlusOutlined />,
-      content: <Input placeholder={t('sidebar.siblingNamePlaceholder')} onChange={(e) => (val = e.target.value)} />,
+      content: <Input autoFocus placeholder={t('sidebar.siblingNamePlaceholder')} onChange={(e) => (val = e.target.value)} onPressEnter={() => {
+        if (!val.trim()) return;
+        instance?.destroy();
+        void submit().catch((e) => message.error(String(e?.message ?? e)));
+      }} />,
+      autoFocusButton: null,
       okText: t('common.create'),
       cancelText: t('common.cancel'),
-      onOk: async () => {
-        if (val.trim()) {
-          await window.api.categories.create(val.trim(), parentId);
-          await loadCategories();
-          message.success(t('sidebar.siblingCreated'));
-        }
-      },
+      onOk: submit,
     });
   };
 
@@ -241,37 +255,112 @@ export default function Sidebar(): React.ReactElement {
 
   const addSubCategory = (parentId: number, parentName: string): void => {
     let val = '';
-    modal.confirm({
+    let instance: ReturnType<typeof modal.confirm> | null = null;
+    const submit = async (): Promise<void> => {
+      if (!val.trim()) return;
+      await window.api.categories.create(val.trim(), parentId);
+      setExpanded((m) => ({ ...m, [parentId]: true }));
+      await loadCategories();
+      message.success(t('sidebar.subCreated'));
+    };
+    instance = modal.confirm({
       title: t('sidebar.subUnder', { name: parentName }),
       icon: <PlusOutlined />,
-      content: <Input placeholder={t('sidebar.subNamePlaceholder')} onChange={(e) => (val = e.target.value)} />,
+      content: <Input autoFocus placeholder={t('sidebar.subNamePlaceholder')} onChange={(e) => (val = e.target.value)} onPressEnter={() => {
+        if (!val.trim()) return;
+        instance?.destroy();
+        void submit().catch((e) => message.error(String(e?.message ?? e)));
+      }} />,
+      autoFocusButton: null,
       okText: t('common.create'),
       cancelText: t('common.cancel'),
-      onOk: async () => {
-        if (val.trim()) {
-          await window.api.categories.create(val.trim(), parentId);
-          setExpanded((m) => ({ ...m, [parentId]: true }));
-          await loadCategories();
-          message.success(t('sidebar.subCreated'));
-        }
-      },
+      onOk: submit,
     });
   };
 
-  const renameCategory = (id: number, old: string): void => {
+  const renameCategory = useCallback((id: number, old: string): void => {
     let val = old;
-    modal.confirm({
+    let instance: ReturnType<typeof modal.confirm> | null = null;
+    const submit = async (): Promise<void> => {
+      if (!val.trim()) return;
+      await window.api.categories.rename(id, val.trim());
+      await loadCategories();
+      message.success(t('sidebar.renamed'));
+    };
+    instance = modal.confirm({
       title: t('sidebar.renameCategory'),
       icon: <EditOutlined />,
-      content: <Input defaultValue={old} onChange={(e) => (val = e.target.value)} />,
+      content: <Input autoFocus defaultValue={old} onChange={(e) => (val = e.target.value)} onPressEnter={() => {
+        if (!val.trim()) return;
+        instance?.destroy();
+        void submit().catch((e) => message.error(String(e?.message ?? e)));
+      }} />,
+      autoFocusButton: null,
       okText: t('common.save'),
       cancelText: t('common.cancel'),
+      onOk: submit,
+    });
+  }, [loadCategories, message, modal, t]);
+
+  useEffect(() => {
+    const onRenameCategory = (event: Event): void => {
+      const id = (event as CustomEvent<{ id: number }>).detail?.id;
+      const category = categories.find((item) => item.id === id);
+      if (category) renameCategory(category.id, category.name);
+    };
+    window.addEventListener('zc:rename-category', onRenameCategory);
+    return () => window.removeEventListener('zc:rename-category', onRenameCategory);
+  }, [categories, renameCategory]);
+
+  const refreshTagChange = async (nextTags: string[]): Promise<void> => {
+    const current = useStore.getState().query.tags ?? [];
+    const unchanged = current.length === nextTags.length && current.every((tag, index) => tag === nextTags[index]);
+    await Promise.all([
+      unchanged ? loadBookmarks() : useStore.getState().setQuery({ tags: nextTags.length ? nextTags : undefined }),
+      loadTags(),
+    ]);
+  };
+
+  const renameTag = (oldName: string): void => {
+    let value = oldName;
+    let instance: ReturnType<typeof modal.confirm> | null = null;
+    const submit = async (): Promise<void> => {
+      const newName = value.trim();
+      if (!newName) return;
+      if (newName === oldName) return;
+      await window.api.tags.rename(oldName, newName);
+      const current = useStore.getState().query.tags ?? [];
+      const next = [...new Set(current.map((tag) => tag === oldName ? newName : tag))];
+      if (current.includes(oldName)) await refreshTagChange(next);
+      else await Promise.all([loadTags(), loadBookmarks()]);
+      message.success(t('sidebar.tagRenamed'));
+    };
+    instance = modal.confirm({
+      title: t('sidebar.renameTagTitle'),
+      icon: <EditOutlined />,
+      content: <Input autoFocus defaultValue={oldName} onChange={(e) => { value = e.target.value; }} onPressEnter={() => {
+        if (!value.trim()) return;
+        instance?.destroy();
+        void submit().catch((e) => message.error(String(e?.message ?? e)));
+      }} />,
+      autoFocusButton: null,
+      okText: t('common.save'),
+      cancelText: t('common.cancel'),
+      onOk: submit,
+    });
+  };
+
+  const removeTag = (name: string): void => {
+    modal.confirm({
+      title: t('sidebar.deleteTagTitle', { name }),
+      okText: t('common.delete'),
+      okButtonProps: { danger: true },
+      cancelText: t('common.cancel'),
       onOk: async () => {
-        if (val.trim()) {
-          await window.api.categories.rename(id, val.trim());
-          await loadCategories();
-          message.success(t('sidebar.renamed'));
-        }
+        await window.api.tags.remove(name);
+        const current = useStore.getState().query.tags ?? [];
+        await refreshTagChange(current.filter((tag) => tag !== name));
+        message.success(t('sidebar.tagDeleted'));
       },
     });
   };
@@ -326,15 +415,15 @@ export default function Sidebar(): React.ReactElement {
         <Dropdown
           trigger={['contextMenu']}
           menu={{
-            items: c.isSystem
-              ? [{ key: 'rename', icon: <EditOutlined />, label: t('sidebar.rename') }]
+              items: c.isSystem
+              ? [{ key: 'rename', icon: <EditOutlined />, label: t('sidebar.rename'), extra: <kbd className="zc-shortcut-kbd">{formatKeys('F2', platform)}</kbd> }]
               : [
-                  { key: 'rename', icon: <EditOutlined />, label: t('sidebar.rename') },
+                  { key: 'rename', icon: <EditOutlined />, label: t('sidebar.rename'), extra: <kbd className="zc-shortcut-kbd">{formatKeys('F2', platform)}</kbd> },
                   { key: 'sub', icon: <PlusOutlined />, label: t('sidebar.newSubCategory') },
                   { key: 'sibling', icon: <PlusOutlined />, label: t('sidebar.newSiblingCategory') },
                   { key: 'delete', icon: <DeleteOutlined />, label: t('common.delete'), danger: true },
                 ],
-            onClick: ({ key, domEvent }) => {
+              onClick: ({ key, domEvent }) => {
               domEvent.stopPropagation();
               if (key === 'rename') renameCategory(c.id, c.name);
               if (key === 'sub') addSubCategory(c.id, c.name);
@@ -345,6 +434,7 @@ export default function Sidebar(): React.ReactElement {
         >
           <div>
             <NavItem
+              categoryId={c.id}
               active={nav.type === 'category' && nav.id === c.id}
               indent={depth}
               draggable
@@ -464,15 +554,30 @@ export default function Sidebar(): React.ReactElement {
         {tags.map((tg) => {
           const checked = activeTags.includes(tg.name);
           return (
-            <AntTag.CheckableTag
+            <Dropdown
               key={tg.id}
-              checked={checked}
-              onChange={() => toggleTagFilter(tg.name)}
-              style={checked ? { background: tagColor(tg.name), borderColor: tagColor(tg.name) } : { borderColor: tagColor(tg.name), color: tagColor(tg.name) }}
+              trigger={['contextMenu']}
+              menu={{
+                items: [
+                  { key: 'rename', icon: <EditOutlined />, label: t('sidebar.renameTag') },
+                  { key: 'delete', icon: <DeleteOutlined />, label: t('sidebar.deleteTag'), danger: true },
+                ],
+                onClick: ({ key, domEvent }) => {
+                  domEvent.stopPropagation();
+                  if (key === 'rename') renameTag(tg.name);
+                  if (key === 'delete') removeTag(tg.name);
+                },
+              }}
             >
-              {tg.name}
-              {tagCounts[tg.name] ? ` (${tagCounts[tg.name]})` : ''}
-            </AntTag.CheckableTag>
+              <AntTag.CheckableTag
+                checked={checked}
+                onChange={() => toggleTagFilter(tg.name)}
+                style={checked ? { background: tagColor(tg.name), borderColor: tagColor(tg.name) } : { borderColor: tagColor(tg.name), color: tagColor(tg.name) }}
+              >
+                {tg.name}
+                {tagCounts[tg.name] ? ` (${tagCounts[tg.name]})` : ''}
+              </AntTag.CheckableTag>
+            </Dropdown>
           );
         })}
       </div>
@@ -480,12 +585,13 @@ export default function Sidebar(): React.ReactElement {
       <Modal
         title={t('sidebar.newCategory')}
         open={adding}
+        afterOpenChange={(isOpen) => { if (isOpen) newCategoryInputRef.current?.focus(); }}
         onOk={createCategory}
         onCancel={() => setAdding(false)}
         okText={t('common.create')}
         cancelText={t('common.cancel')}
       >
-        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('sidebar.categoryNamePlaceholder')} onPressEnter={createCategory} />
+        <Input ref={newCategoryInputRef} value={name} onChange={(e) => setName(e.target.value)} placeholder={t('sidebar.categoryNamePlaceholder')} onPressEnter={createCategory} />
       </Modal>
     </div>
   );
