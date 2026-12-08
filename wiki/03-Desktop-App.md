@@ -255,6 +255,6 @@ apps/desktop/src/
 ### 独立应用视图（#15）
 
 - 应用视图由 store 的 `appView` 管理：`library`、`graph`、`stats`、`settings`；列表/卡片偏好仍由原 `view` 管理，设置分组由 `settingsTab` 管理。图谱、统计、设置可从侧栏固定底部、标题栏按钮及应用菜单进入，命令面板也提供图谱、统计、设置入口；设置快捷键命令直接打开快捷键分组。
-- 独立视图共用 `ViewHeader`，支持返回收藏与 Esc。进入其他视图时收藏工作区保持挂载并隐藏；返回时恢复列表滚动位置并重新聚焦原选择。选择某个图谱节点或统计收藏会先更新选择，再返回收藏列表。点击侧栏库导航也会返回 `library`。
+- 独立视图共用 `ViewHeader`，支持返回收藏与 Esc。收藏列表显示时持续记录滚动位置；进入其他视图时工作区保持挂载并隐藏，返回时恢复列表滚动位置并重新聚焦当前选择。选择某个图谱节点或统计收藏会先更新选择，再返回收藏列表。点击侧栏库导航也会返回 `library`。
 - 首次启动 `OnboardingModal` 仍是模态窗口。`SettingsView` 使用侧栏式分组导航；`GraphView` 通过 `ResizeObserver` 更新画布尺寸。
 - 相关源码：`renderer/src/store.ts`、`renderer/src/App.tsx`、`renderer/src/components/{ViewHeader,SettingsView,GraphView,StatsView,Sidebar,CommandPalette,OnboardingModal}.tsx`、`renderer/src/styles.css`、`renderer/src/i18n.tsx`。测试：`test/store.test.ts`。

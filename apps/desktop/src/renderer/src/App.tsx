@@ -99,17 +99,16 @@ export default function App(): React.ReactElement {
   const listScrollPosition = useRef(0);
   const previousAppView = useRef<AppView>(appView);
   useLayoutEffect(() => {
-    if (previousAppView.current === 'library' && appView !== 'library') {
-      listScrollPosition.current = document.querySelector<HTMLElement>('.zc-list-scroll')?.scrollTop ?? 0;
-    } else if (previousAppView.current !== 'library' && appView === 'library') {
+    if (previousAppView.current !== 'library' && appView === 'library') {
       const listScroll = document.querySelector<HTMLElement>('.zc-list-scroll');
       if (listScroll) listScroll.scrollTop = listScrollPosition.current;
+      const selectedId = useStore.getState().selectedId;
       if (selectedId != null) {
         document.querySelector<HTMLElement>(`[data-bookmark-id="${selectedId}"]`)?.focus({ preventScroll: true });
       }
     }
     previousAppView.current = appView;
-  }, [appView, selectedId]);
+  }, [appView]);
   const [collapsedPreviewId, setCollapsedPreviewId] = useState<number | null>(null);
   const collapsedPreviewRef = useRef<number | null>(collapsedPreviewId);
   collapsedPreviewRef.current = collapsedPreviewId;
@@ -691,7 +690,14 @@ export default function App(): React.ReactElement {
         <main hidden={appView !== 'library'} className={`zc-library-workspace ${previewVisible ? 'has-preview' : ''}`} aria-label={lang === 'zh' ? '收藏工作区' : 'Bookmark workspace'}>
           <section className="zc-list-panel" aria-label={lang === 'zh' ? '收藏列表' : 'Bookmarks'}>
             <ListToolbar onPaste={() => setPasteOpen(true)} onShowPreview={previewAvailable && !previewVisible ? () => setCollapsedPreviewId(null) : undefined} />
-            <div className="zc-list-scroll">
+            <div
+              className="zc-list-scroll"
+              onScroll={(e) => {
+                if (useStore.getState().appView === 'library') {
+                  listScrollPosition.current = e.currentTarget.scrollTop;
+                }
+              }}
+            >
               <BookmarkPanel onAdd={() => setAddOpen(true)} onOpenPreview={() => setCollapsedPreviewId(null)} />
             </div>
           </section>
