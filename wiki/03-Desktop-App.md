@@ -86,7 +86,7 @@ apps/desktop/src/
 | `LicenseGate.tsx` | 启动门禁：未激活时显示激活 / 试用界面 |
 | `OnboardingModal.tsx` | 首启引导：按角色（`CATEGORY_ROLE_PRESETS`）一键生成多级分类目录 / 导入 YAML 树 / 跳过 |
 | `Sidebar.tsx` | 左侧导航：全部/星标/稍后读/回收站（固定项，不再与同名分类重复）；分类**多级目录树**（由扁平 `parentId` 构建父→子映射，缩进渲染、caret 折叠/展开、父级显示「自身+子孙」聚合计数）。目录右键菜单：重命名 / 新增下级 / **新增同级** / 删除（删除时收藏与子目录上提到上级，见数据模型）。**跨层级拖拽**：拖目录到另一目录行上=成为其子级；拖到目录间的缝隙（`CatGap`）=同级重排或上提为顶级（经 `categories.move`+`categories.reorder`，禁止拖入自身子孙）。点击目录展示「自身+所有子孙」的收藏。**父分类默认折叠**（仅记录被展开节点的 `expanded` 状态），分类目录标题栏提供「全部展开/折叠」切换，避免大型角色预设目录把侧栏一次铺开过长；行高/间距经收紧以提升信息密度 |
-| `BookmarkPanel.tsx` | 中间列表/卡片视图、右键菜单、多选批量浮条、分页；`Favicon` 组件按 `util.faviconCandidates()` 逐级回退（富化 favicon → 站点 `/favicon.ico` → 公共服务 → 首字母占位）。**空状态**由 `library-presentation.ts` 按范围区分：全部空库引导首条收藏、星标/分类为空引导查看全部、条件零结果引导清除条件、收件箱为整理完成态、回收站无新增引导；每种空态仅一个主动作。批量粘贴固定在操作栏，新增沿用全局入口（空库额外提供首条引导），不再在零结果工具栏堆叠新增按钮；「按角色生成分类目录」属初始化专用操作，仅由首启引导与导入导出菜单入口触发，不放在空状态 |
+| `BookmarkPanel.tsx` | 中间列表/卡片视图、右键菜单、多选批量浮条、分页；卡片封面由 `CardCover.tsx` 根据图像长宽比适配；`Favicon` 组件按 `util.faviconCandidates()` 逐级回退（富化 favicon → 站点 `/favicon.ico` → 公共服务 → 首字母占位）。**空状态**由 `library-presentation.ts` 按范围区分：全部空库引导首条收藏、星标/分类为空引导查看全部、条件零结果引导清除条件、收件箱为整理完成态、回收站无新增引导；每种空态仅一个主动作。批量粘贴固定在操作栏，新增沿用全局入口（空库额外提供首条引导），不再在零结果工具栏堆叠新增按钮；「按角色生成分类目录」属初始化专用操作，仅由首启引导与导入导出菜单入口触发，不放在空状态 |
 | `WebPreview.tsx` | 右侧网页实时预览（webview）+ 地址栏 + 工具条（星标/阅读模式/编辑/重新富化/外部打开）。webview 用标准桌面 Chrome UA + 持久分区 `persist:webview`（保留登录态）；监听 `did-fail-load`，失败时显示可读提示与「在浏览器打开 / 阅读模式」兜底，避免右侧空白（忽略 errorCode -3 与非主框架错误） |
 | `CommandPalette.tsx` | 命令面板（命令 + 收藏模糊搜索），由 Ctrl+K 或顶栏搜索框右侧的「Ctrl K」按钮**显式**打开；顶栏搜索框本身做内联关键词筛选（回车生效），不再在聚焦时自动弹出面板 |
 | `AIPanel.tsx` | 右侧 AI 面板，自然语言检索/问答 |
@@ -217,6 +217,13 @@ apps/desktop/src/
 - 列表模式使用 28px 行高的表格，包含标题、域名、分类、标签与添加时间；标题支持 `title_asc` / `title_desc`（SQLite `NOCASE`），添加时间支持新旧排序。四个数据列可拖动调整宽度，双击恢复默认，宽度写入 localStorage。
 - 行支持 Shift 范围选择、Ctrl/Cmd 切换选择，表头复选框选择当前页；行上下文菜单、拖放与键盘打开预览保留。列在列表面板较窄时逐级收起，工具栏空间不足时将粘贴、展开详情、筛选和全选收纳到「更多」菜单。
 - 相关源码：`renderer/src/components/{BookmarkPanel,BookmarkTable,BookmarkItemParts,ListToolbar}.tsx`、`renderer/src/selection.ts`、`renderer/src/layout.ts`、`renderer/src/styles.css`、`main/db.ts`、`packages/shared/src/types.ts`、`renderer/src/i18n.tsx`。测试：`test/selection.test.ts`、`test/layout.test.ts`、`test/library.test.ts`。
+
+### 卡片封面裁切与无图占位（#17）
+
+- 卡片封面固定为 1.91:1。`coverFit()` 将有效尺寸且比例在 1.5–2.4（含边界）的横幅设为 `cover`；小于 160px 的图标、方形/竖图和超宽图使用居中 `contain`，无效尺寸使用占位。
+- 图片加载期间保留占位底图；缺图、加载失败或尺寸无效时显示域名 favicon、域名文字和首字母水印。占位背景按域名着色并叠在主题画布色上；`contain` 图片带 10px 内边距，避免裁掉标志。
+- 按图片 URL 缓存检测到的适配方式，卡片重渲染或虚拟化后可复用；失败也缓存为占位，避免反复显示空框。
+- 相关源码：`renderer/src/cover.ts`、`renderer/src/components/{CardCover,BookmarkPanel,BookmarkItemParts}.tsx`、`renderer/src/styles.css`。测试：`test/cover.test.ts`。
 
 ### 键盘操作与上下文菜单（#14）
 
