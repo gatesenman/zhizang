@@ -73,17 +73,23 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
   };
   const promptTag = (): void => {
     let val = '';
-    modal.confirm({
+    let instance: ReturnType<typeof modal.confirm> | null = null;
+    const submit = async (): Promise<void> => {
+      if (!val.trim()) return;
+      await checkedAction(() => tagSelected(val.trim()));
+      message.success(t('toolbar.tagged'));
+    };
+    instance = modal.confirm({
       title: t('toolbar.tagSelectedTitle'),
-      content: <Input placeholder={t('toolbar.tagNamePlaceholder')} onChange={(e) => (val = e.target.value)} />,
+      content: <Input autoFocus placeholder={t('toolbar.tagNamePlaceholder')} onChange={(e) => (val = e.target.value)} onPressEnter={() => {
+        if (!val.trim()) return;
+        instance?.destroy();
+        void submit().catch(() => undefined);
+      }} />,
+      autoFocusButton: null,
       okText: t('toolbar.tagAdd'),
       cancelText: t('common.cancel'),
-      onOk: async () => {
-        if (val.trim()) {
-          await checkedAction(() => tagSelected(val.trim()));
-          message.success(t('toolbar.tagged'));
-        }
-      },
+      onOk: submit,
     });
   };
 

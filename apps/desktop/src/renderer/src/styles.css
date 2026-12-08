@@ -923,3 +923,10 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
 .zc-table-row:hover .zc-card-actions, .zc-table-row:focus-within .zc-card-actions { opacity: 1; pointer-events: auto; }
 .zc-table-row .zc-act { width: 24px; height: 24px; padding: 0; background: var(--zc-table-row-background); box-shadow: none; }
 .zc-table-row .zc-unread-dot { width: 6px; height: 6px; flex: 0 0 6px; }
+.zc-shortcuts-settings { max-height: 62vh; overflow: auto; padding: 4px 2px; }
+.zc-shortcut-group { margin-bottom: 18px; }
+.zc-shortcut-group .ant-typography { margin: 0 0 8px; }
+.zc-shortcut-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.zc-shortcut-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; min-height: 32px; padding: 3px 8px; border-bottom: 1px solid var(--zc-line); }
+.zc-shortcut-item .ant-typography { margin: 0; color: var(--zc-ink); }
+.zc-shortcut-kbd { display: inline-block; flex: 0 0 auto; padding: 1px 6px; border: 1px solid var(--zc-line); border-radius: 4px; background: var(--zc-canvas); color: var(--zc-ink); font: 11px/18px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }

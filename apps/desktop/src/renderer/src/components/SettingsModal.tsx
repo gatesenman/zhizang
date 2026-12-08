@@ -6,10 +6,12 @@ import { Modal, Form, Select, Input, Switch, Slider, InputNumber, Button, Typogr
 import { LLM_PRESETS, EMBEDDING_PRESETS } from '@zhicang/shared/types';
 import type { LlmConfig, EmbeddingConfig } from '@zhicang/shared/types';
 import { useI18n, translate, getLang, type Lang } from '../i18n';
+import { SHORTCUTS, formatKeys } from '../shortcuts';
 
-export default function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }): React.ReactElement {
+export default function SettingsModal({ open, onClose, initialTab = 'general' }: { open: boolean; onClose: () => void; initialTab?: string }): React.ReactElement {
   const { message } = AntApp.useApp();
   const { t, lang, setLang } = useI18n();
+  const platform = typeof window !== 'undefined' && window.api ? window.api.platform : 'linux';
   const [cfg, setCfg] = useState<LlmConfig | null>(null);
   const [bridgePort, setBridgePort] = useState<number>(38121);
   const [bridgeToken, setBridgeToken] = useState<string>('');
@@ -31,9 +33,11 @@ export default function SettingsModal({ open, onClose }: { open: boolean; onClos
   const [updateUrl, setUpdateUrl] = useState('');
   const [available, setAvailable] = useState(false);
   const [checking, setChecking] = useState<boolean>(false);
+  const [activeTab, setActiveTab] = useState(initialTab);
 
   useEffect(() => {
     if (open) {
+      setActiveTab(initialTab);
       window.api.settings.getLlm().then(setCfg);
       window.api.bridge.status().then((s) => {
         setBridgeEnabled(s.enabled);
@@ -49,7 +53,7 @@ export default function SettingsModal({ open, onClose }: { open: boolean; onClos
       window.api.settings.get('update_enabled').then((v) => setUpdateEnabled(v === '1'));
       window.api.settings.get('update_url').then((v) => setUpdateUrl(v || ''));
     }
-  }, [open]);
+  }, [open, initialTab]);
 
   // 订阅主进程推送的更新状态
   useEffect(() => {
@@ -310,12 +314,31 @@ export default function SettingsModal({ open, onClose }: { open: boolean; onClos
     </Form>
   );
 
+  const tabShortcuts = (
+    <div className="zc-shortcuts-settings">
+      {(['global', 'list'] as const).map((group) => (
+        <section className="zc-shortcut-group" key={group}>
+          <Typography.Title level={5}>{t(group === 'global' ? 'settings.shortcutGroupGlobal' : 'settings.shortcutGroupList')}</Typography.Title>
+          <div className="zc-shortcut-list">
+            {SHORTCUTS.filter((shortcut) => shortcut.group === group).map((shortcut) => (
+              <div className="zc-shortcut-item" key={shortcut.keys}>
+                <Typography.Text>{lang === 'zh' ? shortcut.zh : shortcut.en}</Typography.Text>
+                <kbd className="zc-shortcut-kbd">{formatKeys(shortcut.keys, platform)}</kbd>
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+
   const tabItems = [
     { key: 'general', label: t('settings.tabGeneral'), children: tabGeneral },
     { key: 'license', label: '授权 / 云服务', children: <LicenseSettings /> },
     { key: 'ai', label: t('settings.tabAi'), children: tabAi },
     { key: 'graph', label: t('settings.tabGraph'), children: tabGraph },
     { key: 'network', label: t('settings.tabNetwork'), children: tabNetwork },
+    { key: 'shortcuts', label: t('settings.tabShortcuts'), children: tabShortcuts },
   ];
 
   return (
@@ -330,9 +353,7 @@ export default function SettingsModal({ open, onClose }: { open: boolean; onClos
       width={600}
       styles={{ body: { paddingTop: 0 } }}
     >
-      {cfg && (
-        <Tabs items={tabItems} size="small" style={{ marginTop: -8 }} />
-      )}
+      <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} size="small" style={{ marginTop: -8 }} />
     </Modal>
   );
 }

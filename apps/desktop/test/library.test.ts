@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { initDb, getDb, createBookmark, updateBookmark, queryBookmarks, getBookmark,
   listCategories, createCategory, categoryCounts, moveCategory, trashBookmarks,
   restoreBookmarks, purgeTrashedBookmarks, setSnapshot, getSnapshot, recordVisit,
-  saveBookmarkNotes, moveBookmarks, tagCounts,
+  saveBookmarkNotes, moveBookmarks, tagCounts, listTags, renameTag, deleteTag,
   createSmartFolder, listSmartFolders, hashUrl, getSetting, setSetting, applyRemote } from '../src/main/db';
 import { askBookmarks, questionTerms, hasValidCitations } from '../src/main/assistant';
 import { importJson, exportJson, importCsv } from '../src/main/import-export';
@@ -48,6 +48,39 @@ test('标题排序：使用不区分大小写的升序和降序', () => {
   const ids = [alpha.id, bravo.id, charlie.id];
   assert.deepEqual(queryBookmarks({ ids, sort: 'title_asc' }).items.map((b) => b.id), ids);
   assert.deepEqual(queryBookmarks({ ids, sort: 'title_desc' }).items.map((b) => b.id), [...ids].reverse());
+});
+
+test('标签：重命名修剪空格并刷新全文索引与收藏更新时间', () => {
+  const b = createBookmark({ url: 'https://example.test/tag-rename-simple', title: 'Tag rename test', tags: ['tagoldtoken'] });
+  getDb().prepare('UPDATE bookmarks SET updated_at = 1 WHERE id = ?').run(b.id);
+  renameTag(' tagoldtoken ', ' tagnewtoken ');
+  assert.deepEqual(getBookmark(b.id)?.tags, ['tagnewtoken']);
+  assert.ok(listTags().some((tag) => tag.name === 'tagnewtoken'));
+  assert.ok(!listTags().some((tag) => tag.name === 'tagoldtoken'));
+  assert.ok(queryBookmarks({ keyword: 'tagnewtoken' }).items.some((item) => item.id === b.id));
+  assert.ok(!queryBookmarks({ keyword: 'tagoldtoken' }).items.some((item) => item.id === b.id));
+  assert.ok((getBookmark(b.id)?.updatedAt ?? 0) > 1);
+  renameTag('tagnewtoken', 'tagnewtoken');
+  assert.deepEqual(getBookmark(b.id)?.tags, ['tagnewtoken']);
+});
+
+test('标签：重命名到现有标签时合并重复关联', () => {
+  const both = createBookmark({ url: 'https://example.test/tag-rename-merge-both', tags: ['tagmergeold', 'tagmergenew'] });
+  const oldOnly = createBookmark({ url: 'https://example.test/tag-rename-merge-old', tags: ['tagmergeold'] });
+  renameTag('tagmergeold', 'tagmergenew');
+  assert.deepEqual(getBookmark(both.id)?.tags, ['tagmergenew']);
+  assert.deepEqual(getBookmark(oldOnly.id)?.tags, ['tagmergenew']);
+  assert.ok(!listTags().some((tag) => tag.name === 'tagmergeold'));
+});
+
+test('标签：删除移除关联并从全文索引中删除标签名', () => {
+  const b = createBookmark({ url: 'https://example.test/tag-delete-unique', title: 'Tag delete test', tags: ['tagdeletetoken'] });
+  getDb().prepare('UPDATE bookmarks SET updated_at = 1 WHERE id = ?').run(b.id);
+  deleteTag(' tagdeletetoken ');
+  assert.deepEqual(getBookmark(b.id)?.tags, []);
+  assert.ok(!listTags().some((tag) => tag.name === 'tagdeletetoken'));
+  assert.ok(!queryBookmarks({ keyword: 'tagdeletetoken' }).items.some((item) => item.id === b.id));
+  assert.ok((getBookmark(b.id)?.updatedAt ?? 0) > 1);
 });
 
 test('分类：未分类含 NULL，父目录包含子孙，禁止循环移动', () => {

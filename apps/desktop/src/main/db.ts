@@ -386,6 +386,51 @@ export function listTags(): Tag[] {
   return rows.map((r) => ({ id: r.id, name: r.name, color: r.color, isActive: !!r.is_active }));
 }
 
+export function renameTag(oldName: string, newName: string): void {
+  const old = oldName.trim();
+  const next = newName.trim();
+  if (!old || !next || old === next) return;
+  const oldTag = prep('SELECT id FROM tags WHERE name = ?').get(old) as { id: number } | undefined;
+  if (!oldTag) return;
+  const targetTag = prep('SELECT id FROM tags WHERE name = ?').get(next) as { id: number } | undefined;
+  const affected = prep('SELECT bookmark_id AS id FROM bookmark_tags WHERE tag_id = ?').all(oldTag.id) as { id: number }[];
+  const now = Date.now();
+  const tx = db.transaction(() => {
+    if (targetTag) {
+      prep('INSERT OR IGNORE INTO bookmark_tags (bookmark_id, tag_id) SELECT bookmark_id, ? FROM bookmark_tags WHERE tag_id = ?')
+        .run(targetTag.id, oldTag.id);
+      prep('DELETE FROM bookmark_tags WHERE tag_id = ?').run(oldTag.id);
+      prep('DELETE FROM tags WHERE id = ?').run(oldTag.id);
+    } else {
+      prep('UPDATE tags SET name = ? WHERE id = ?').run(next, oldTag.id);
+    }
+    const touch = prep('UPDATE bookmarks SET updated_at = MAX(updated_at + 1, ?) WHERE id = ?');
+    for (const { id } of affected) {
+      touch.run(now, id);
+      const bookmark = getBookmark(id);
+      if (bookmark) syncFts(bookmark);
+    }
+  });
+  tx();
+}
+
+export function deleteTag(name: string): void {
+  const tag = prep('SELECT id FROM tags WHERE name = ?').get(name.trim()) as { id: number } | undefined;
+  if (!tag) return;
+  const affected = prep('SELECT bookmark_id AS id FROM bookmark_tags WHERE tag_id = ?').all(tag.id) as { id: number }[];
+  const now = Date.now();
+  const tx = db.transaction(() => {
+    prep('DELETE FROM tags WHERE id = ?').run(tag.id);
+    const touch = prep('UPDATE bookmarks SET updated_at = MAX(updated_at + 1, ?) WHERE id = ?');
+    for (const { id } of affected) {
+      touch.run(now, id);
+      const bookmark = getBookmark(id);
+      if (bookmark) syncFts(bookmark);
+    }
+  });
+  tx();
+}
+
 export function tagCounts(): Record<string, number> {
   const rows = db
     .prepare(

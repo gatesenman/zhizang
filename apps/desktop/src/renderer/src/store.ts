@@ -45,6 +45,7 @@ interface State {
   selectedId: number | null;
   selected: Bookmark | null;
   selectedIds: number[];
+  selectionAnchor: number | null;
   aiStatus: AiStatus;
   license: LicenseStatus;
   loading: boolean;
@@ -77,6 +78,7 @@ interface State {
   // 选择
   toggleSelect: (id: number) => void;
   setSelected: (ids: number[]) => void;
+  setSelectionAnchor: (id: number | null) => void;
   selectAll: () => void;
   clearSelection: () => void;
 
@@ -147,6 +149,7 @@ export const useStore = create<State>((set, get) => ({
   selectedId: null,
   selected: null,
   selectedIds: [],
+  selectionAnchor: null,
   aiStatus: { counts: {}, pending: 0 },
   license: { activated: false },
   loading: false,
@@ -208,23 +211,23 @@ export const useStore = create<State>((set, get) => ({
 
   setQuery: async (patch) => {
     const query = { ...get().query, ...patch, offset: patch.offset ?? 0 };
-    set({ query, selectedIds: [] });
+    set({ query, selectedIds: [], selectionAnchor: null });
     await get().loadBookmarks();
   },
 
   setNav: async (nav) => {
     const query = navToQuery(nav, get().query);
     ++selectionRequest;
-    set({ nav, query, selectedIds: [], selectedId: null, selected: null });
+    set({ nav, query, selectedIds: [], selectionAnchor: null, selectedId: null, selected: null });
     await get().loadBookmarks();
   },
 
   clearFilters: async () => {
-    set({ query: navToQuery(get().nav, { sort: get().query.sort }), selectedIds: [] });
+    set({ query: navToQuery(get().nav, { sort: get().query.sort }), selectedIds: [], selectionAnchor: null });
     await get().loadBookmarks();
   },
   searchAll: async () => {
-    set({ nav: { type: 'all' }, query: { keyword: get().query.keyword, sort: get().query.sort, limit: PAGE_SIZE, offset: 0 }, selectedIds: [] });
+    set({ nav: { type: 'all' }, query: { keyword: get().query.keyword, sort: get().query.sort, limit: PAGE_SIZE, offset: 0 }, selectedIds: [], selectionAnchor: null });
     await get().loadBookmarks();
   },
   revealBookmark: async (id) => {
@@ -232,7 +235,7 @@ export const useStore = create<State>((set, get) => ({
     const b = await window.api.bookmarks.get(id);
     if (request !== selectionRequest) return;
     if (!b) throw new Error('该收藏已不存在，请刷新检索结果');
-    set({ nav: { type: b.deletedAt ? 'trash' : 'all' }, query: { ids: [id], trashed: !!b.deletedAt, sort: 'created_desc', limit: PAGE_SIZE, offset: 0 }, selected: b, selectedId: id, selectedIds: [] });
+    set({ nav: { type: b.deletedAt ? 'trash' : 'all' }, query: { ids: [id], trashed: !!b.deletedAt, sort: 'created_desc', limit: PAGE_SIZE, offset: 0 }, selected: b, selectedId: id, selectedIds: [], selectionAnchor: null });
     await get().loadBookmarks();
   },
 
@@ -267,7 +270,7 @@ export const useStore = create<State>((set, get) => ({
       if (r.duplicate || r.restored) await get().revealBookmark(id);
       else {
         const nav: NavKey = input.categoryId != null ? { type: 'category', id: input.categoryId } : { type: 'inbox' };
-        set({ nav, query: navToQuery(nav, { sort: 'created_desc' }), selectedIds: [] });
+        set({ nav, query: navToQuery(nav, { sort: 'created_desc' }), selectedIds: [], selectionAnchor: null });
         await get().loadBookmarks(); await get().select(id);
       }
     }
@@ -298,8 +301,9 @@ export const useStore = create<State>((set, get) => ({
         : [...s.selectedIds, id],
     })),
   setSelected: (ids) => set({ selectedIds: ids }),
+  setSelectionAnchor: (id) => set({ selectionAnchor: id }),
   selectAll: () => set((s) => ({ selectedIds: s.bookmarks.map((b) => b.id) })),
-  clearSelection: () => set({ selectedIds: [] }),
+  clearSelection: () => set({ selectedIds: [], selectionAnchor: null }),
 
   toggleFavorite: async (b) => {
     const updated = await window.api.bookmarks.update(b.id, { favorite: !b.favorite });
@@ -322,56 +326,56 @@ export const useStore = create<State>((set, get) => ({
     const ids = get().selectedIds;
     if (!ids.length) return;
     await window.api.bookmarks.removeMany(ids);
-    set({ selectedIds: [], selectedId: null, selected: null });
+    set({ selectedIds: [], selectionAnchor: null, selectedId: null, selected: null });
     await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
   },
   purgeSelected: async () => {
     const ids = get().selectedIds;
     if (!ids.length) return;
     await window.api.bookmarks.purge(ids);
-    set({ selectedIds: [], selectedId: null, selected: null });
+    set({ selectedIds: [], selectionAnchor: null, selectedId: null, selected: null });
     await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
   },
   restoreSelected: async () => {
     const ids = get().selectedIds;
     if (!ids.length) return;
     await window.api.bookmarks.restore(ids);
-    set({ selectedIds: [], selectedId: null, selected: null });
+    set({ selectedIds: [], selectionAnchor: null, selectedId: null, selected: null });
     await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
   },
   moveSelected: async (categoryId) => {
     const ids = get().selectedIds;
     if (!ids.length) return;
     await window.api.bookmarks.move(ids, categoryId);
-    set({ selectedIds: [] });
+    set({ selectedIds: [], selectionAnchor: null });
     await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
   },
   tagSelected: async (tag) => {
     const ids = get().selectedIds;
     if (!ids.length) return;
     await window.api.bookmarks.addTag(ids, tag);
-    set({ selectedIds: [] });
+    set({ selectedIds: [], selectionAnchor: null });
     await Promise.all([get().loadBookmarks(), get().loadTags()]);
   },
   favoriteSelected: async (fav) => {
     const ids = get().selectedIds;
     if (!ids.length) return;
     await window.api.bookmarks.favoriteMany(ids, fav);
-    set({ selectedIds: [] });
+    set({ selectedIds: [], selectionAnchor: null });
     await get().loadBookmarks();
   },
   readSelected: async (rs) => {
     const ids = get().selectedIds;
     if (!ids.length) return;
     await window.api.bookmarks.readStateMany(ids, rs);
-    set({ selectedIds: [] });
+    set({ selectedIds: [], selectionAnchor: null });
     await get().loadBookmarks();
   },
   reenrichSelected: async () => {
     const ids = get().selectedIds;
     if (!ids.length) return;
     await window.api.bookmarks.reenrichMany(ids);
-    set({ selectedIds: [] });
+    set({ selectedIds: [], selectionAnchor: null });
   },
 
   refreshSidebarCounts: async () => {

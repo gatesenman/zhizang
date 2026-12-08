@@ -5,7 +5,7 @@ export const MENU_COMMANDS = [
   'search.focus', 'palette.open',
   'view.card', 'view.list', 'sidebar.toggle', 'theme.toggle', 'lang.toggle', 'graph.open', 'stats.open',
   'tools.checkLinks', 'tools.dedupe', 'tools.smartFolders', 'assistant.open', 'sync.run',
-  'help.docs', 'help.checkUpdate', 'help.about',
+  'help.docs', 'help.shortcuts', 'help.checkUpdate', 'help.about',
 ] as const;
 export type MenuCommand = (typeof MENU_COMMANDS)[number];
 export type MenuLang = 'zh' | 'en';
@@ -103,6 +103,7 @@ export function buildMenu(lang: MenuLang, isMac: boolean): MenuNode[] {
     label: t('帮助', 'Help'),
     submenu: [
       item('使用文档', 'Documentation', 'help.docs'),
+      item('键盘快捷键', 'Keyboard Shortcuts', 'help.shortcuts', 'CmdOrCtrl+/'),
       item('检查更新', 'Check for Updates', 'help.checkUpdate'),
       sep,
       item('关于智藏', 'About ZhiCang', 'help.about'),
