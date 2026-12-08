@@ -4,7 +4,8 @@ import { saveFullBackup, restoreFullBackup } from './backup';
 import { validateLlmConfig, normalizeApiBase } from './service-url';
 import { netFetch } from './net-fetch';
 import { askBookmarks } from './assistant';
-import { app, BrowserWindow, ipcMain, shell, dialog, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, shell, dialog, screen, Menu, type MenuItemConstructorOptions } from 'electron';
+import { buildMenu, type MenuLang, type MenuNode } from './menu';
 import { MIN_WINDOW, parseWindowState, resolveWindowState } from './window-state';
 import { join } from 'path';
 import { readFileSync, writeFileSync, mkdirSync } from 'fs';
@@ -637,11 +638,53 @@ function registerIpc(): void {
   // 应用版本与自动更新
   ipcMain.handle('app:downloadUpdate', () => downloadUpdate());
   ipcMain.handle('app:version', () => app.getVersion());
+  ipcMain.handle('window:minimize', () => mainWindow?.minimize());
+  ipcMain.handle('window:toggleMaximize', () => {
+    if (!mainWindow) return false;
+    if (mainWindow.isMaximized()) mainWindow.unmaximize(); else mainWindow.maximize();
+    return mainWindow.isMaximized();
+  });
+  ipcMain.handle('window:close', () => mainWindow?.close());
+  ipcMain.handle('window:isMaximized', () => mainWindow?.isMaximized() ?? false);
+  ipcMain.handle('window:popupMenu', (_e, x: number, y: number) => {
+    if (mainWindow) Menu.getApplicationMenu()?.popup({ window: mainWindow, x: Math.round(x), y: Math.round(y) });
+  });
+  ipcMain.handle('window:setChrome', (_e, lang: MenuLang, dark: boolean) => {
+    installMenu(lang === 'en' ? 'en' : 'zh');
+    setSetting('ui_lang', lang === 'en' ? 'en' : 'zh');
+    setSetting('ui_dark', dark ? '1' : '0');
+    mainWindow?.setBackgroundColor(dark ? '#14151a' : '#f5f6f8');
+  });
   ipcMain.handle('update:check', () => checkForUpdates(() => mainWindow));
   ipcMain.handle('update:status', () => getUpdateStatus());
 }
 
 const WINDOW_STATE_KEY = 'window_state';
+const IS_MAC = process.platform === 'darwin';
+const DOCS_URL = 'https://github.com/gatesenman/zhizang/tree/main/wiki';
+
+function toMenuOptions(nodes: MenuNode[]): MenuItemConstructorOptions[] {
+  return nodes.map((n) => {
+    if (n.type === 'separator') return { type: 'separator' };
+    const o: MenuItemConstructorOptions = { label: n.label };
+    if (n.role) o.role = n.role as MenuItemConstructorOptions['role'];
+    if (n.accelerator) o.accelerator = n.accelerator;
+    if (n.displayOnly) o.registerAccelerator = false;
+    if (n.submenu) o.submenu = toMenuOptions(n.submenu);
+    const { command } = n;
+    if (command) {
+      o.click = () => {
+        if (command === 'help.docs') void shell.openExternal(DOCS_URL);
+        else mainWindow?.webContents.send('menu:command', command);
+      };
+    }
+    return o;
+  });
+}
+
+function installMenu(lang: MenuLang): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate(toMenuOptions(buildMenu(lang, IS_MAC))));
+}
 
 function createWindow(): void {
   const state = resolveWindowState(
@@ -656,8 +699,9 @@ function createWindow(): void {
     minWidth: MIN_WINDOW.width,
     minHeight: MIN_WINDOW.height,
     title: '智藏 ZhiCang',
-    autoHideMenuBar: true,
-    backgroundColor: '#f5f6f8',
+    // 自绘标题栏：Windows / Linux 无边框并由渲染层画窗口按钮，macOS 保留红绿灯。
+    ...(IS_MAC ? { titleBarStyle: 'hiddenInset' as const } : { frame: false }),
+    backgroundColor: getSetting('ui_dark') === '1' ? '#14151a' : '#f5f6f8',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false,
@@ -695,8 +739,9 @@ function createWindow(): void {
   };
   win.on('resize', scheduleSave);
   win.on('move', scheduleSave);
-  win.on('maximize', scheduleSave);
-  win.on('unmaximize', scheduleSave);
+  const sendMaximized = (): void => { if (!win.isDestroyed()) win.webContents.send('window:maximized', win.isMaximized()); };
+  win.on('maximize', () => { scheduleSave(); sendMaximized(); });
+  win.on('unmaximize', () => { scheduleSave(); sendMaximized(); });
   win.on('close', () => {
     if (saveTimer) clearTimeout(saveTimer);
     saveState();
@@ -711,6 +756,7 @@ if (primaryInstance) app.whenReady().then(() => {
   app.setAppUserModelId('ai.zhicang.desktop');
   initDb();
   registerIpc();
+  installMenu(getSetting('ui_lang') === 'en' ? 'en' : 'zh');
   createWindow();
   startBridgeServer();
   queue.setConcurrency(getLlmConfig().concurrency || 3);
