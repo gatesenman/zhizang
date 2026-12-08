@@ -19,9 +19,9 @@ apps/desktop/src/
 └── renderer/src/
     ├── App.tsx, store.ts (zustand), theme.ts, util.ts, i18n.tsx (中/英)
     └── components/        # Sidebar / BookmarkPanel / WebPreview /
-                           # AIPanel / CommandPalette / SettingsModal /
-                           # PasteImportModal / StatsModal / SmartFolderModal /
-                           # AddBookmarkModal / LicenseGate / ListToolbar / GraphModal
+                           # AIPanel / CommandPalette / SettingsView /
+                           # PasteImportModal / StatsView / SmartFolderModal /
+                           # AddBookmarkModal / LicenseGate / ListToolbar / GraphView
 ```
 
 ## IPC API（`window.api`）
@@ -68,7 +68,7 @@ apps/desktop/src/
 - `initAutoSync()` 在 `app.whenReady` 后延迟启动（避开冷启动高峰）：若已开启则先尝试同步一次再起定时器。
 - 定时回调内 `runSync().catch(() => undefined)`：未激活 / 网络异常时静默跳过，不打断用户。
 
-设置页 `SettingsModal` 新增「云同步」分组：`自动云同步` 开关 + `同步间隔（分钟，最小 5）`，经 `window.api.sync.getConfig/setConfig` 读写。
+设置页 `SettingsView` 提供「云同步」分组：`自动云同步` 开关 + `同步间隔（分钟，最小 5）`，经 `window.api.sync.getConfig/setConfig` 读写。
 
 ### 首启分类目录初始化（按角色）
 
@@ -90,10 +90,11 @@ apps/desktop/src/
 | `WebPreview.tsx` | 右侧网页实时预览（webview）+ 地址栏 + 工具条（星标/阅读模式/编辑/重新富化/外部打开）。webview 用标准桌面 Chrome UA + 持久分区 `persist:webview`（保留登录态）；监听 `did-fail-load`，失败时显示可读提示与「在浏览器打开 / 阅读模式」兜底，避免右侧空白（忽略 errorCode -3 与非主框架错误） |
 | `CommandPalette.tsx` | 命令面板（命令 + 收藏模糊搜索），由 Ctrl+K 或顶栏搜索框右侧的「Ctrl K」按钮**显式**打开；顶栏搜索框本身做内联关键词筛选（回车生效），不再在聚焦时自动弹出面板 |
 | `AIPanel.tsx` | 右侧 AI 面板，自然语言检索/问答 |
-| `GraphModal.tsx` | 知识图谱（`react-force-graph-2d` 力导向 canvas）：节点按分类着色、点节点开收藏、顶部语义检索框高亮命中并淡化其余、边类型/枢纽/语义近邻数开关、构建/重建向量按钮 |
+| `GraphView.tsx` | 独立知识图谱视图（`react-force-graph-2d` 力导向 canvas）：节点按分类着色、点节点返回收藏、语义检索框高亮命中并淡化其余、边类型/枢纽/语义近邻数开关、构建/重建向量按钮 |
 | `embedder.ts` | 本地模型嵌入器（渲染层）：运行时从 CDN 动态加载 transformers.js（ESM+WASM，不打进安装包），首次在线下载模型并浏览器缓存，之后离线；mean pooling + L2 normalize，算好向量经 `graph.storeVectors` 回传主进程 |
-| `StatsModal.tsx` | 访问热力图 / 高频域名 / 最常访问 |
-| `SettingsModal.tsx` | 语言（中/英）、大模型配置、知识图谱/语义检索（嵌入来源 本地/API/TF-IDF + 本地模型选择）、桥接端口与访问令牌、自动更新状态、后端地址 |
+| `StatsView.tsx` | 独立统计视图：访问热力图 / 高频域名 / 最常访问 |
+| `SettingsView.tsx` | 独立设置视图；左侧分组导航包含通用、授权、AI、图谱、网络、快捷键，右侧配置语言、大模型、嵌入来源、桥接端口与访问令牌、自动更新等 |
+| `ViewHeader.tsx` | 图谱、统计、设置共用的返回收藏标题栏 |
 | `PasteImportModal.tsx` | 批量粘贴链接导入 |
 | `SmartFolderModal.tsx` | 智能文件夹规则编辑 |
 | `AddBookmarkModal.tsx` | 新增收藏 |
@@ -101,9 +102,9 @@ apps/desktop/src/
 
 ### 渲染层按需加载（启动加速）
 
-`App.tsx` 用 `React.lazy` + `Suspense` 对所有按需弹窗/面板做代码分割，且**仅在打开时挂载**（`{open && <Modal open .../>}`，关闭即卸载）：`SettingsModal` / `AddBookmarkModal` / `CommandPalette` / `StatsModal` / `SmartFolderModal` / `AIPanel` / `GraphModal` / `PasteImportModal` / `OnboardingModal`。
+`App.tsx` 用 `React.lazy` + `Suspense` 按需加载独立视图与弹窗。图谱、统计、设置按当前应用视图挂载；新增收藏、命令面板、智能文件夹、AI 面板、粘贴导入与首启引导仍按需显示，其中 `OnboardingModal` 保持模态形式。
 
-- 收益最大的是 `GraphModal`——它依赖较重的 `react-force-graph-2d`（含 d3），被拆为独立 chunk（约 400 KB），仅在打开知识图谱时才加载。
+- 收益最大的是 `GraphView`——它依赖较重的 `react-force-graph-2d`（含 d3），被拆为独立 chunk，仅进入知识图谱时才加载。
 - 启动主包从约 2.9 MB 降到约 2.2 MB；其余弹窗各自成块按需加载。
 - 核心布局（`Sidebar` / `BookmarkPanel` / `ListToolbar` / `WebPreview` / `LicenseGate`）保持同步加载，保证首屏即时可用。
 - `embedder.ts`（transformers.js）本就运行时从 CDN 动态加载，不打进安装包。
@@ -156,7 +157,7 @@ apps/desktop/src/
 - `STRINGS` 按「命名空间.字段」组织既有中/英文案（本轮新增配置/引导文案优先中文）；`t(key, vars?)` 按点号路径查找并插值 `{var}`，英文缺键回退中文。
 - `I18nProvider` 在 `main.tsx` 包裹应用，`Root` 据当前语言切换 antd `ConfigProvider` 的 `locale`（`zhCN`/`enUS`）。
 - 语言持久化于 `localStorage('zc-lang')`，首次按 `navigator.language` 自动判定（非中文→英文）；切换时同步写入主进程 `settings.lang`（供更新弹窗等原生 UI 本地化）。
-- 切换入口两处：标题栏 `GlobalOutlined` 一键切换按钮，以及 `SettingsModal` 顶部「语言」下拉。
+- 切换入口两处：标题栏 `GlobalOutlined` 一键切换按钮，以及 `SettingsView` 的「语言」下拉。
 - 非 React 模块（`util.ts`）经导出的 `getLang()` / `translate(lang, key, vars)` 读取当前语言（如 `relativeTime`、`cleanIpcError`）。
 
 > 品牌字「智」logo、`CATEGORY_ROLE_PRESETS` 中文分类数据与代码注释属内容/数据，未做 i18n。
@@ -249,4 +250,11 @@ apps/desktop/src/
 - 列表键操作跳过输入框、文本编辑区、下拉选择等可编辑目标，也跳过按钮、链接、菜单项、标签页、复选框、滑块、分隔线、选项和侧栏控件；有可见 Modal 或打开的 Dropdown 时不分发列表操作。F2 在聚焦的分类项上仍可重命名分类。选中项仍可通过鼠标 / 键盘聚焦并打开；删除后按原列表顺序选中下一项。
 - 收藏右键菜单提供预览、浏览器打开、复制链接、星标、置顶、已读状态、移动分类、加标签、重命名、快照、链接检查、重新富化与移入回收站。分类菜单保留重命名 / 新建子分类 / 新建同级 / 删除；标签右键支持重命名与确认删除。重命名标签时会合并已存在的同名标签并刷新关联收藏的 FTS。
 - 含输入框的确认弹窗统一通过 `components/promptInput.tsx` 创建；组件在挂载和对话框开场动画后聚焦输入框，重命名时选中已有文本，非空内容可按 Enter 提交，提交失败或输入为空时弹窗保持打开。粘贴导入、分类、智能目录和新增收藏等普通弹窗打开后聚焦首个输入框。
-- 相关源码：`renderer/src/shortcuts.ts`、`renderer/src/selection.ts`、`renderer/src/App.tsx`、`renderer/src/components/{promptInput,BookmarkItemParts,BookmarkPanel,BookmarkTable,Sidebar,ListToolbar,SettingsModal,PasteImportModal,SmartFolderModal,AddBookmarkModal}.tsx`、`main/{menu,db,index}.ts`、`preload/index.ts`。测试：`test/shortcuts.test.ts`、`test/library.test.ts`、`test/menu.test.ts`。
+- 相关源码：`renderer/src/shortcuts.ts`、`renderer/src/selection.ts`、`renderer/src/App.tsx`、`renderer/src/components/{promptInput,BookmarkItemParts,BookmarkPanel,BookmarkTable,Sidebar,ListToolbar,SettingsView,PasteImportModal,SmartFolderModal,AddBookmarkModal}.tsx`、`main/{menu,db,index}.ts`、`preload/index.ts`。测试：`test/shortcuts.test.ts`、`test/library.test.ts`、`test/menu.test.ts`。
+
+### 独立应用视图（#15）
+
+- 应用视图由 store 的 `appView` 管理：`library`、`graph`、`stats`、`settings`；列表/卡片偏好仍由原 `view` 管理，设置分组由 `settingsTab` 管理。图谱、统计、设置可从侧栏固定底部、标题栏按钮及应用菜单进入，命令面板也提供图谱、统计、设置入口；设置快捷键命令直接打开快捷键分组。
+- 独立视图共用 `ViewHeader`，支持返回收藏与 Esc。进入其他视图时收藏工作区保持挂载并隐藏；返回时恢复列表滚动位置并重新聚焦原选择。选择某个图谱节点或统计收藏会先更新选择，再返回收藏列表。点击侧栏库导航也会返回 `library`。
+- 首次启动 `OnboardingModal` 仍是模态窗口。`SettingsView` 使用侧栏式分组导航；`GraphView` 通过 `ResizeObserver` 更新画布尺寸。
+- 相关源码：`renderer/src/store.ts`、`renderer/src/App.tsx`、`renderer/src/components/{ViewHeader,SettingsView,GraphView,StatsView,Sidebar,CommandPalette,OnboardingModal}.tsx`、`renderer/src/styles.css`、`renderer/src/i18n.tsx`。测试：`test/store.test.ts`。

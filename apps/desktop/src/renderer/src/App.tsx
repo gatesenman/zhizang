@@ -1,6 +1,6 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { InputRef } from 'antd';
-import { Input, Button, Segmented, Space, Dropdown, Badge, Tooltip, Tag, App as AntApp } from 'antd';
+import { Input, Button, Segmented, Space, Dropdown, Badge, Tooltip, Tag, Spin, App as AntApp } from 'antd';
 import {
   MenuOutlined,
   MenuFoldOutlined,
@@ -28,7 +28,7 @@ import BookmarkPanel from './components/BookmarkPanel';
 import ListToolbar from './components/ListToolbar';
 import WebPreview from './components/WebPreview';
 import LicenseGate from './components/LicenseGate';
-import { useStore } from './store';
+import { useStore, type AppView } from './store';
 import { libraryPreviewState } from './library-presentation';
 import { useI18n } from './i18n';
 import Splitter from './components/Splitter';
@@ -38,15 +38,14 @@ import { LIST_PANE, SIDER_PANE, SIDER_COLLAPSED_KEY, loadPane, savePane } from '
 import { applyClickSelection } from './selection';
 import { isEditableTarget, isInteractiveTarget, listKeyAction } from './shortcuts';
 
-// 弹窗/面板按需懒加载：仅在打开时才加载对应代码块，缩小启动主包、加快冷启动。
-// 其中 GraphModal 依赖较重的 react-force-graph-2d（含 d3），收益最明显。
-const SettingsModal = lazy(() => import('./components/SettingsModal'));
+// 弹窗/视图按需懒加载，避免非活动功能进入首屏代码块。
+const SettingsView = lazy(() => import('./components/SettingsView'));
 const AddBookmarkModal = lazy(() => import('./components/AddBookmarkModal'));
 const CommandPalette = lazy(() => import('./components/CommandPalette'));
-const StatsModal = lazy(() => import('./components/StatsModal'));
+const StatsView = lazy(() => import('./components/StatsView'));
 const SmartFolderModal = lazy(() => import('./components/SmartFolderModal'));
 const AIPanel = lazy(() => import('./components/AIPanel'));
-const GraphModal = lazy(() => import('./components/GraphModal'));
+const GraphView = lazy(() => import('./components/GraphView'));
 const PasteImportModal = lazy(() => import('./components/PasteImportModal'));
 const OnboardingModal = lazy(() => import('./components/OnboardingModal'));
 
@@ -67,6 +66,9 @@ export default function App(): React.ReactElement {
   const init = useStore((s) => s.init);
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
+  const appView = useStore((s) => s.appView);
+  const settingsTab = useStore((s) => s.settingsTab);
+  const setAppView = useStore((s) => s.setAppView);
   const setQuery = useStore((s) => s.setQuery);
   const toggleDark = useStore((s) => s.toggleDark);
   const dark = useStore((s) => s.dark);
@@ -84,20 +86,30 @@ export default function App(): React.ReactElement {
 
   const [initError, setInitError] = useState('');
   const [initializing, setInitializing] = useState(true);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState('general');
   const [addOpen, setAddOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
-  const [statsOpen, setStatsOpen] = useState(false);
   const [smartOpen, setSmartOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
-  const [graphOpen, setGraphOpen] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [onboardOpen, setOnboardOpen] = useState(false);
   const [trial, setTrial] = useState(false);
   const [trialBannerHidden, setTrialBannerHidden] = useState(false);
   const selectedId = useStore((s) => s.selectedId);
   const bookmarks = useStore((s) => s.bookmarks);
+  const listScrollPosition = useRef(0);
+  const previousAppView = useRef<AppView>(appView);
+  useLayoutEffect(() => {
+    if (previousAppView.current === 'library' && appView !== 'library') {
+      listScrollPosition.current = document.querySelector<HTMLElement>('.zc-list-scroll')?.scrollTop ?? 0;
+    } else if (previousAppView.current !== 'library' && appView === 'library') {
+      const listScroll = document.querySelector<HTMLElement>('.zc-list-scroll');
+      if (listScroll) listScroll.scrollTop = listScrollPosition.current;
+      if (selectedId != null) {
+        document.querySelector<HTMLElement>(`[data-bookmark-id="${selectedId}"]`)?.focus({ preventScroll: true });
+      }
+    }
+    previousAppView.current = appView;
+  }, [appView, selectedId]);
   const [collapsedPreviewId, setCollapsedPreviewId] = useState<number | null>(null);
   const collapsedPreviewRef = useRef<number | null>(collapsedPreviewId);
   collapsedPreviewRef.current = collapsedPreviewId;
@@ -177,10 +189,7 @@ export default function App(): React.ReactElement {
   }, []);
 
   const searchRef = useRef<InputRef>(null);
-  const openSettings = (tab = 'general'): void => {
-    setSettingsInitialTab(tab);
-    setSettingsOpen(true);
-  };
+  const openSettings = (tab = 'general'): void => setAppView('settings', tab);
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || isEditableTarget(e.target)) return;
@@ -204,8 +213,18 @@ export default function App(): React.ReactElement {
       const modalOpen = Array.from(document.querySelectorAll<HTMLElement>('.ant-modal-wrap'))
         .some((element) => getComputedStyle(element).display !== 'none');
       if (modalOpen || document.querySelector('.ant-dropdown:not(.ant-dropdown-hidden)')) return;
-
       const action = listKeyAction(e, window.api.platform);
+      if (useStore.getState().appView !== 'library') {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          useStore.getState().setAppView('library');
+        } else if (action === 'shortcuts') {
+          e.preventDefault();
+          openSettings('shortcuts');
+        }
+        return;
+      }
+
       if (!action) return;
       const categoryElement = action === 'rename' && document.activeElement instanceof HTMLElement
         ? document.activeElement.closest<HTMLElement>('[data-category-id]')
@@ -436,8 +455,8 @@ export default function App(): React.ReactElement {
     'sidebar.toggle': toggleSider,
     'theme.toggle': toggleDark,
     'lang.toggle': () => setLang(lang === 'zh' ? 'en' : 'zh'),
-    'graph.open': () => setGraphOpen(true),
-    'stats.open': () => setStatsOpen(true),
+    'graph.open': () => setAppView('graph'),
+    'stats.open': () => setAppView('stats'),
     'tools.checkLinks': checkLinks,
     'tools.dedupe': dedupe,
     'tools.smartFolders': () => setSmartOpen(true),
@@ -602,20 +621,43 @@ export default function App(): React.ReactElement {
             <Button icon={<RobotOutlined />} onClick={() => setAiOpen(true)}>{lang === 'zh' ? '收藏助手' : 'Assistant'}</Button>
           </Tooltip>
           <Tooltip title={t('header.graphTip')}>
-            <Button icon={<DeploymentUnitOutlined />} onClick={() => setGraphOpen(true)} />
+            <Button
+              className={appView === 'graph' ? 'zc-header-btn-active' : undefined}
+              aria-pressed={appView === 'graph'}
+              icon={<DeploymentUnitOutlined />}
+              onClick={() => setAppView(appView === 'graph' ? 'library' : 'graph')}
+            />
           </Tooltip>
           <Tooltip title={t('header.statsTip')}>
-            <Button icon={<BarChartOutlined />} onClick={() => setStatsOpen(true)} />
+            <Button
+              className={appView === 'stats' ? 'zc-header-btn-active' : undefined}
+              aria-pressed={appView === 'stats'}
+              icon={<BarChartOutlined />}
+              onClick={() => setAppView(appView === 'stats' ? 'library' : 'stats')}
+            />
           </Tooltip>
           <Tooltip title={lastSyncAt ? t('header.lastSyncTip', { time: new Date(lastSyncAt).toLocaleString() }) : t('header.syncTip')}>
             <Button icon={<SyncOutlined spin={syncing} />} onClick={doSync} />
           </Tooltip>
           <Tooltip title={license.activated ? t('header.licensedTip', { email: license.email ?? '' }) : t('header.trialTip')}>
             <Badge dot={!license.activated} color="orange">
-              <Button aria-label={lang === 'zh' ? '授权信息' : 'License'} icon={<SafetyCertificateOutlined />} onClick={() => openSettings()} type={license.activated ? 'default' : 'dashed'} />
+              <Button
+                aria-label={t('settings.tabLicense')}
+                className={appView === 'settings' && settingsTab === 'license' ? 'zc-header-btn-active' : undefined}
+                aria-pressed={appView === 'settings' && settingsTab === 'license'}
+                icon={<SafetyCertificateOutlined />}
+                onClick={() => appView === 'settings' && settingsTab === 'license' ? setAppView('library') : openSettings('license')}
+                type={license.activated ? 'default' : 'dashed'}
+              />
             </Badge>
           </Tooltip>
-          <Button aria-label={lang === 'zh' ? '设置' : 'Settings'} icon={<SettingOutlined />} onClick={() => openSettings()} />
+          <Button
+            aria-label={t('settings.title')}
+            className={appView === 'settings' ? 'zc-header-btn-active' : undefined}
+            aria-pressed={appView === 'settings'}
+            icon={<SettingOutlined />}
+            onClick={() => appView === 'settings' ? setAppView('library') : openSettings()}
+          />
         </Space>
       </div>
 
@@ -646,7 +688,7 @@ export default function App(): React.ReactElement {
         {!siderCollapsed && (
           <Splitter spec={SIDER_PANE} value={siderW} label={lang === 'zh' ? '调整侧栏宽度' : 'Resize sidebar'} onChange={setSiderW} onCommit={(v) => savePane(SIDER_PANE, v, localStorage)} />
         )}
-        <main className={`zc-library-workspace ${previewVisible ? 'has-preview' : ''}`} aria-label={lang === 'zh' ? '收藏工作区' : 'Bookmark workspace'}>
+        <main hidden={appView !== 'library'} className={`zc-library-workspace ${previewVisible ? 'has-preview' : ''}`} aria-label={lang === 'zh' ? '收藏工作区' : 'Bookmark workspace'}>
           <section className="zc-list-panel" aria-label={lang === 'zh' ? '收藏列表' : 'Bookmarks'}>
             <ListToolbar onPaste={() => setPasteOpen(true)} onShowPreview={previewAvailable && !previewVisible ? () => setCollapsedPreviewId(null) : undefined} />
             <div className="zc-list-scroll">
@@ -660,27 +702,36 @@ export default function App(): React.ReactElement {
             <WebPreview onClose={closePreview} />
           </aside>
         </main>
+        {appView !== 'library' && (
+          <Suspense fallback={<section className="zc-app-view zc-app-view-loading"><Spin /></section>}>
+            <section className="zc-app-view" aria-label={t(
+              appView === 'graph' ? 'graph.title' : appView === 'stats' ? 'stats.title' : 'settings.title',
+            )}>
+              {appView === 'graph' && <GraphView />}
+              {appView === 'stats' && <StatsView />}
+              {appView === 'settings' && <SettingsView />}
+            </section>
+          </Suspense>
+        )}
       </div>
 
       <footer className="zc-statusbar"><span><i className="zc-status-dot" />{lang === 'zh' ? 'SQLite · 本地存储' : 'SQLite · Local storage'}</span><span>{processing > 0 ? `AI · ${processing}` : (lang === 'zh' ? '就绪' : 'Ready')}</span><span style={{ marginLeft: 'auto' }}>Ctrl K · {lang === 'zh' ? '命令面板' : 'Commands'}<span style={{ marginLeft: 18 }}>Ctrl N · {lang === 'zh' ? '新增收藏' : 'New bookmark'}</span></span></footer>
 
-      {/* 懒加载弹窗：仅在打开时挂载，关闭即卸载；fallback=null 不打断主界面 */}
+      {/* 其余按需弹窗：Onboarding 仍为模态层。 */}
       <Suspense fallback={null}>
-        {settingsOpen && <SettingsModal open initialTab={settingsInitialTab} onClose={() => setSettingsOpen(false)} />}
         {addOpen && <AddBookmarkModal open onClose={() => setAddOpen(false)} />}
         {cmdOpen && (
           <CommandPalette
             open
             onClose={() => setCmdOpen(false)}
             onAdd={() => setAddOpen(true)}
-            onSettings={() => setSettingsOpen(true)}
-            onStats={() => setStatsOpen(true)}
+            onSettings={() => openSettings()}
+            onStats={() => setAppView('stats')}
+            onGraph={() => setAppView('graph')}
           />
         )}
-        {statsOpen && <StatsModal open onClose={() => setStatsOpen(false)} />}
         {smartOpen && <SmartFolderModal open onClose={() => setSmartOpen(false)} />}
         {aiOpen && <AIPanel open onClose={() => setAiOpen(false)} />}
-        {graphOpen && <GraphModal open onClose={() => setGraphOpen(false)} />}
         {pasteOpen && <PasteImportModal open onClose={() => setPasteOpen(false)} />}
         {onboardOpen && <OnboardingModal open onClose={() => setOnboardOpen(false)} onConfigure={() => openSettings()} />}
       </Suspense>

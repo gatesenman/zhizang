@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Modal,
   Input,
   Space,
   Button,
@@ -23,11 +22,7 @@ import type { GraphData, GraphOptions, EmbeddingConfig, SemanticHit } from '@zhi
 import { useStore } from '../store';
 import { ensureModel, embedTexts, embedOne } from '../embedder';
 import { useI18n } from '../i18n';
-
-interface Props {
-  open: boolean;
-  onClose: () => void;
-}
+import ViewHeader from './ViewHeader';
 
 const DEFAULT_OPTIONS: GraphOptions = {
   category: true,
@@ -38,11 +33,12 @@ const DEFAULT_OPTIONS: GraphOptions = {
   hubs: true,
 };
 
-export default function GraphModal({ open, onClose }: Props): React.ReactElement {
+export default function GraphView(): React.ReactElement {
   const { message } = AntApp.useApp();
   const { t } = useI18n();
   const dark = useStore((s) => s.dark);
   const select = useStore((s) => s.select);
+  const setAppView = useStore((s) => s.setAppView);
   const fgRef = useRef<any>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -74,23 +70,22 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
   }, [opts]);
 
   useEffect(() => {
-    if (open) void loadData();
-  }, [open, loadData]);
+    void loadData();
+  }, [loadData]);
 
-  // 测量容器尺寸
   useEffect(() => {
-    if (!open) return;
+    const el = wrapRef.current;
+    if (!el) return;
     const measure = (): void => {
-      const el = wrapRef.current;
-      if (el) setDims({ w: el.clientWidth, h: el.clientHeight });
+      setDims({ w: Math.max(1, el.clientWidth), h: Math.max(1, el.clientHeight) });
     };
-    const timer = setTimeout(measure, 60);
-    window.addEventListener('resize', measure);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
     return () => {
-      clearTimeout(timer);
-      window.removeEventListener('resize', measure);
+      observer.disconnect();
     };
-  }, [open]);
+  }, []);
 
   // API 构建进度
   useEffect(() => {
@@ -177,13 +172,13 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
 
   const onNodeClick = (node: any): void => {
     if (node?.kind === 'bookmark' && node.refId != null) {
-      void select(node.refId);
-      onClose();
+      void select(node.refId).then(() => setAppView('library'));
     }
   };
 
-  const bg = dark ? '#0f1115' : '#fafafa';
-  const labelColor = dark ? 'rgba(230,230,230,0.9)' : 'rgba(20,20,20,0.85)';
+  const bg = dark ? '#151820' : '#f6f7fa';
+  const labelColor = dark ? '#e3e7ef' : '#242c3d';
+  const lineColor = dark ? '#303543' : '#e5e8ef';
   const hasHighlight = highlight.size > 0;
 
   const paintNode = useCallback(
@@ -220,9 +215,9 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
     (link: any) => {
       if (link.kind === 'semantic') return dark ? 'rgba(99,102,241,0.35)' : 'rgba(99,102,241,0.4)';
       if (link.kind === 'tag') return dark ? 'rgba(245,158,11,0.25)' : 'rgba(245,158,11,0.35)';
-      return dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.1)';
+      return lineColor;
     },
-    [dark],
+    [dark, lineColor],
   );
 
   const modeLabel = cfg
@@ -235,28 +230,24 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
   }, [data]);
 
   return (
-    <Modal
-      open={open}
-      onCancel={onClose}
-      footer={null}
-      width="92vw"
-      style={{ top: 24, maxWidth: 1400 }}
-      styles={{ body: { padding: 0 } }}
-      title={
-        <Space wrap size={8}>
-          <span>{t('graph.title')}</span>
-          <Tag color="blue">{t('graph.nBookmarks', { n: stats.bm })}</Tag>
-          <Tag>{t('graph.nRelations', { n: stats.edges })}</Tag>
-          <Tag color={cfg?.mode === 'lexical' ? 'default' : 'green'}>{modeLabel}</Tag>
-          {status && cfg?.mode !== 'lexical' && (
-            <Tag color={status.embedded >= status.total && status.total > 0 ? 'green' : 'orange'}>
-              {t('graph.vectorNM', { embedded: status.embedded, total: status.total })}
-            </Tag>
-          )}
-        </Space>
-      }
-    >
-      <div style={{ padding: '10px 16px', borderBottom: '1px solid rgba(0,0,0,0.06)' }}>
+    <>
+      <ViewHeader
+        title={t('graph.title')}
+        onBack={() => setAppView('library')}
+        extra={(
+          <Space wrap size={8}>
+            <Tag color="blue">{t('graph.nBookmarks', { n: stats.bm })}</Tag>
+            <Tag>{t('graph.nRelations', { n: stats.edges })}</Tag>
+            <Tag color={cfg?.mode === 'lexical' ? 'default' : 'green'}>{modeLabel}</Tag>
+            {status && cfg?.mode !== 'lexical' && (
+              <Tag color={status.embedded >= status.total && status.total > 0 ? 'green' : 'orange'}>
+                {t('graph.vectorNM', { embedded: status.embedded, total: status.total })}
+              </Tag>
+            )}
+          </Space>
+        )}
+      />
+      <div className="zc-graph-toolbar">
         <Space wrap size={10} style={{ width: '100%' }}>
           <Input
             allowClear
@@ -342,20 +333,9 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
         </Space>
       </div>
 
-      <div
-        ref={wrapRef}
-        style={{ height: '70vh', background: bg, position: 'relative', overflow: 'hidden' }}
-      >
+      <div ref={wrapRef} className="zc-graph-canvas" style={{ background: 'var(--zc-canvas)' }}>
         {data.nodes.length === 0 ? (
-          <div
-            style={{
-              height: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'rgba(0,0,0,0.35)',
-            }}
-          >
+          <div className="zc-graph-empty">
             {loading ? t('graph.loadingGraph') : t('graph.emptyGraph')}
           </div>
         ) : (
@@ -387,6 +367,6 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
           />
         )}
       </div>
-    </Modal>
+    </>
   );
 }
