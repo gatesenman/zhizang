@@ -26,7 +26,7 @@ function CardCoverVisual({ b, image }: { b: Bookmark; image: string }): React.Re
   };
 
   return (
-    <div className="zc-cover-visual">
+    <div className={`zc-cover-visual ${fit === 'cover' || fit === 'contain' ? 'has-image' : ''}`}>
       <div
         className="zc-cover-ph"
         style={{ background: `linear-gradient(135deg, ${tint}33, ${tint}0d), var(--zc-canvas)` }}

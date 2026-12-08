@@ -969,3 +969,5 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
 .zc-sider { display: flex; flex-direction: column; overflow: hidden; }
 .zc-sider-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .zc-sider-footer { flex: 0 0 auto; padding-top: 8px; border-top: 1px solid var(--zc-line); background: var(--zc-surface); }
+.zc-cover-visual.has-image .zc-cover-ph-letter,
+.zc-cover-visual.has-image .zc-cover-ph-content { display: none; }
