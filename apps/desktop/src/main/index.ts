@@ -4,7 +4,7 @@ import { saveFullBackup, restoreFullBackup } from './backup';
 import { validateLlmConfig, normalizeApiBase } from './service-url';
 import { netFetch } from './net-fetch';
 import { askBookmarks } from './assistant';
-import { app, BrowserWindow, ipcMain, shell, dialog, screen, Menu, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, ipcMain, shell, dialog, screen, Menu, nativeTheme, type MenuItemConstructorOptions } from 'electron';
 import { buildMenu, type MenuLang, type MenuNode } from './menu';
 import { MIN_WINDOW, parseWindowState, resolveWindowState } from './window-state';
 import { join } from 'path';
@@ -653,10 +653,13 @@ function registerIpc(): void {
   ipcMain.handle('window:popupMenu', (_e, x: number, y: number) => {
     if (mainWindow) Menu.getApplicationMenu()?.popup({ window: mainWindow, x: Math.round(x), y: Math.round(y) });
   });
-  ipcMain.handle('window:setChrome', (_e, lang: MenuLang, dark: boolean) => {
+  ipcMain.handle('window:setChrome', (_e, lang: MenuLang, dark: boolean, mode: string) => {
+    const themeMode = mode === 'light' || mode === 'dark' || mode === 'system' ? mode : 'system';
+    nativeTheme.themeSource = themeMode;
     installMenu(lang === 'en' ? 'en' : 'zh');
     setSetting('ui_lang', lang === 'en' ? 'en' : 'zh');
     setSetting('ui_dark', dark ? '1' : '0');
+    setSetting('ui_theme', themeMode);
     mainWindow?.setBackgroundColor(dark ? '#14151a' : '#f5f6f8');
   });
   ipcMain.handle('update:check', () => checkForUpdates(() => mainWindow));
@@ -666,6 +669,15 @@ function registerIpc(): void {
 const WINDOW_STATE_KEY = 'window_state';
 const IS_MAC = process.platform === 'darwin';
 const DOCS_URL = 'https://github.com/gatesenman/zhizang/tree/main/wiki';
+
+function storedThemeSource(): 'light' | 'dark' | 'system' {
+  const stored = getSetting('ui_theme');
+  if (stored === 'light' || stored === 'dark' || stored === 'system') return stored;
+  const legacy = getSetting('ui_dark');
+  if (legacy === '1') return 'dark';
+  if (legacy === '0') return 'light';
+  return 'system';
+}
 
 function toMenuOptions(nodes: MenuNode[]): MenuItemConstructorOptions[] {
   return nodes.map((n) => {
@@ -705,7 +717,7 @@ function createWindow(): void {
     title: '智藏 ZhiCang',
     // 自绘标题栏：Windows / Linux 无边框并由渲染层画窗口按钮，macOS 保留红绿灯。
     ...(IS_MAC ? { titleBarStyle: 'hiddenInset' as const } : { frame: false }),
-    backgroundColor: getSetting('ui_dark') === '1' ? '#14151a' : '#f5f6f8',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#14151a' : '#f5f6f8',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false,
@@ -759,6 +771,7 @@ function createWindow(): void {
 if (primaryInstance) app.whenReady().then(() => {
   app.setAppUserModelId('ai.zhicang.desktop');
   initDb();
+  nativeTheme.themeSource = storedThemeSource();
   registerIpc();
   installMenu(getSetting('ui_lang') === 'en' ? 'en' : 'zh');
   createWindow();

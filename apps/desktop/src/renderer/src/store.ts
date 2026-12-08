@@ -9,10 +9,15 @@ import type {
   SmartFolder,
   Tag,
 } from '@zhicang/shared';
+import { nextThemeMode, readThemeMode, resolveDark, type ThemeMode } from './theme';
 
 const PAGE_SIZE = 50;
 let listRequest = 0;
 let selectionRequest = 0;
+const initialThemeMode = readThemeMode(localStorage);
+const initialSystemDark = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+  ? window.matchMedia('(prefers-color-scheme: dark)').matches
+  : false;
 
 interface AiStatus {
   counts: Record<string, number>;
@@ -45,6 +50,8 @@ interface State {
   view: 'list' | 'card';
   appView: AppView;
   settingsTab: string;
+  themeMode: ThemeMode;
+  systemDark: boolean;
   dark: boolean;
   selectedId: number | null;
   selected: Bookmark | null;
@@ -71,6 +78,8 @@ interface State {
   toggleTagFilter: (tag: string) => Promise<void>;
   setView: (v: 'list' | 'card') => void;
   setAppView: (view: AppView, settingsTab?: string) => void;
+  setThemeMode: (mode: ThemeMode) => void;
+  setSystemDark: (dark: boolean) => void;
   toggleDark: () => void;
   select: (id: number | null) => Promise<void>;
   visit: (id: number) => Promise<void>;
@@ -152,7 +161,9 @@ export const useStore = create<State>((set, get) => ({
   view: localStorage.getItem('zc-view') === 'list' ? 'list' : 'card',
   appView: 'library',
   settingsTab: 'general',
-  dark: localStorage.getItem('zc-dark') === '1',
+  themeMode: initialThemeMode,
+  systemDark: initialSystemDark,
+  dark: resolveDark(initialThemeMode, initialSystemDark),
   selectedId: null,
   selected: null,
   selectedIds: [],
@@ -257,7 +268,16 @@ export const useStore = create<State>((set, get) => ({
     appView,
     ...(settingsTab === undefined ? {} : { settingsTab }),
   }),
-  toggleDark: () => { const dark = !get().dark; localStorage.setItem('zc-dark', dark ? '1' : '0'); set({ dark }); },
+  setThemeMode: (themeMode) => {
+    localStorage.setItem('zc-theme', themeMode);
+    localStorage.removeItem('zc-dark');
+    set({ themeMode, dark: resolveDark(themeMode, get().systemDark) });
+  },
+  setSystemDark: (systemDark) => set((state) => ({
+    systemDark,
+    dark: resolveDark(state.themeMode, systemDark),
+  })),
+  toggleDark: () => get().setThemeMode(nextThemeMode(get().dark)),
 
   select: async (id) => {
     const request = ++selectionRequest;

@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 const memory = new Map<string, string>();
-(globalThis as any).localStorage = { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => memory.set(k, v) };
+(globalThis as any).localStorage = {
+  getItem: (k: string) => memory.get(k) ?? null,
+  setItem: (k: string, v: string) => memory.set(k, v),
+  removeItem: (k: string) => memory.delete(k),
+};
 (globalThis as any).window = { api: {} };
 // Store unit tests use a controlled IPC boundary; database integration is in library.test.ts.
 // eslint-disable-next-line @typescript-eslint/no-var-requires -- Install the localStorage fixture before importing the store.
@@ -52,8 +56,10 @@ test('智能目录关键词规则不被空白搜索覆盖', async () => {
 test('界面偏好持久化到本地，切换不修改业务数据', () => {
   useStore.getState().setView('list');
   assert.equal(memory.get('zc-view'), 'list');
+  memory.set('zc-dark', '0');
   useStore.getState().toggleDark();
-  assert.equal(memory.get('zc-dark'), useStore.getState().dark ? '1' : '0');
+  assert.equal(memory.get('zc-theme'), 'dark');
+  assert.equal(memory.has('zc-dark'), false);
 });
 
 test('独立视图切换保留列表选择，侧栏导航返回收藏列表', async () => {

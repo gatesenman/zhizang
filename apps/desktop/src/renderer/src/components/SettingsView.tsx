@@ -2,11 +2,12 @@ import LicenseSettings from './LicenseSettings';
 import { cleanIpcError } from '../util';
 import { useStore } from '../store';
 import React, { useEffect, useState } from 'react';
-import { Form, Select, Input, Switch, Slider, InputNumber, Button, Typography, App as AntApp, Alert, Space, Menu } from 'antd';
+import { Form, Select, Input, Switch, Slider, InputNumber, Button, Typography, App as AntApp, Alert, Space, Menu, Segmented } from 'antd';
 import { LLM_PRESETS, EMBEDDING_PRESETS } from '@zhicang/shared/types';
 import type { LlmConfig, EmbeddingConfig } from '@zhicang/shared/types';
 import { useI18n, translate, getLang, type Lang } from '../i18n';
 import { SHORTCUTS, formatKeys } from '../shortcuts';
+import type { ThemeMode } from '../theme';
 import ViewHeader from './ViewHeader';
 
 export default function SettingsView(): React.ReactElement {
@@ -36,6 +37,8 @@ export default function SettingsView(): React.ReactElement {
   const [checking, setChecking] = useState<boolean>(false);
   const settingsTab = useStore((s) => s.settingsTab);
   const setAppView = useStore((s) => s.setAppView);
+  const themeMode = useStore((s) => s.themeMode);
+  const setThemeMode = useStore((s) => s.setThemeMode);
 
   useEffect(() => {
     window.api.settings.getLlm().then(setCfg);
@@ -155,6 +158,17 @@ export default function SettingsView(): React.ReactElement {
             { label: 'English', value: 'en' },
           ]}
           style={{ width: 200 }}
+        />
+      </Form.Item>
+      <Form.Item label={t('settings.theme')}>
+        <Segmented
+          value={themeMode}
+          onChange={(value) => setThemeMode(value as ThemeMode)}
+          options={[
+            { label: t('settings.themeLight'), value: 'light' },
+            { label: t('settings.themeDark'), value: 'dark' },
+            { label: t('settings.themeSystem'), value: 'system' },
+          ]}
         />
       </Form.Item>
       <Alert type="info" showIcon message="本地收藏不依赖 AI、云服务或支付配置" style={{ marginBottom: 16 }} />
