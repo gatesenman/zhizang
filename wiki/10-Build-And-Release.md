@@ -90,6 +90,7 @@ pnpm --filter @zhicang/{backend,portal,desktop,extension} build  # desktop 仅�
 | 新增收藏富化报 `fetch failed`、favicon 抓不到（dev 正常、打包 / 代理环境失败） | `enrich.ts` 用 Node `undici` fetch，不复用系统代理与 OS 证书库 | 全部对外请求改用 Electron `net.fetch`（Chromium 网络栈）；favicon 渲染层再加逐级回退。详见 [wiki/05](./05-AI-Enrichment.md) |
 | 新增重复 URL 报 `Error invoking remote method 'bookmarks:create'` | 重复时 `createBookmark` 抛异常，IPC 拒绝并把原始错误透传到渲染层 | handler 捕获后返回 `{ bookmark, duplicate:true }`，前端友好提示并定位现有收藏。详见 [wiki/03](./03-Desktop-App.md) |
 | 右侧预览空白、无任何提示 | 站点拒绝被嵌入 / 网络 / 证书错误时 webview 静默失败 | 监听 `did-fail-load` 显示可读提示 + 外部打开 / 阅读模式兜底；webview 用标准 Chrome UA + 持久分区 |
+| 桌面端启动后窗口空白，控制台 `util.inherits is not a function` | 渲染层从 `@zhicang/shared` 根入口导入值，连带打包了 `license`（`jsonwebtoken` 依赖 Node 内置模块） | 渲染层只从子路径导入值（`@zhicang/shared/types`、`@zhicang/shared/quick-capture`）；根入口仅限 `import type` |
 
 > 知识图谱前端用纯 JS 的 `react-force-graph-2d`（canvas 力导向，无原生依赖），可正常被 vite 打包；transformers.js 与嵌入模型**不打进安装包**，运行时从 CDN 动态加载并缓存（控制安装包体积、首次需联网）。
 
