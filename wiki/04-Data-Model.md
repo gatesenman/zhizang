@@ -85,6 +85,17 @@ erDiagram
 - **categories**：分类目录，支持多级（`parent_id` 自引用）。初始化仅种入唯一系统分类「未分类」；首次进入由 `OnboardingModal` 按角色调 `seedRolePreset()` 生成多级目录；`applyCategoryTree(nodes, parentId)` 递归落地分类树并保留层级（同名同父去重），供角色预设与 YAML 树导入复用。早期版本曾种入「稍后读 / 我的收藏」系统分类（与顶部导航语义重复），现由 `migrateLegacySystemCategories()` 幂等移除（其下收藏与子目录上提为未分类）。目录为纯粹分类树：支持新增下级 / 新增同级 / 重命名 / 删除，及**跨层级拖拽**（`moveCategory` 改父级 + `reorderCategories` 重排同级）。`deleteCategory(id)` 删除时把其下收藏与直接子目录**上提到上级**（顶级则归为未分类），不留悬空。点击目录时 `buildWhere()` 按 `categorySubtreeIds()` 展开为「自身 + 所有子孙」的 `category_id IN (...)`，与侧栏聚合计数一致。
 - **embeddings**：知识图谱 / 语义检索的向量缓存。每条收藏一行，`vec` 为 `Float32Array` 序列化的小端 BLOB（`dim` 维），`model` 记录来源（如 `local:Xenova/bge-small-zh-v1.5`、`api:text-embedding-3-small`），随收藏删除级联清理。检索时按余弦相似度 Top-K。
 
+### 索引与读写性能约定
+
+- 连接参数：`journal_mode = WAL`、`synchronous = NORMAL`（WAL 下不会损坏库，仅断电可能丢最后一次提交）、`foreign_keys = ON`。
+- 索引：`idx_bookmarks_list(deleted_at, pinned DESC, created_at DESC)` 让默认列表按索引顺序取一页；`idx_bookmark_tags_tag(tag_id)` 支撑标签筛选与计数；`idx_bookmarks_updated(updated_at)` 支撑增量同步。均为 `CREATE INDEX IF NOT EXISTS`，老库启动时自动补建。
+- 预编译语句：`db.ts` 内静态 SQL 统一走 `prep()` 缓存；占位符数量可变的动态 SQL 仍用 `db.prepare`，避免缓存无界增长。`initDb()` 重新打开库时清空缓存。
+- 标签读取：列表、导出、`changedSince`、`listBookmarksForGraph`、`nextPendingBookmarks` 通过 `tagsByBookmark()` 每 500 条一次查询取回标签，不再逐条查询。
+- 全文索引：`updateBookmark` 仅在 `title / description / contentExcerpt / tags` 变化时重写 `fts_bookmarks` 行（`url` 不能经它修改；`notes` 不在全文索引内，由 LIKE 检索）；星标、已读、AI 状态、探活结果等更新不触碰索引。
+- 批量写入：HTML / CSV 导入整批在一个事务内完成；`upsertEmbeddings()` 一批向量一个事务。
+- `dataVersion()` 返回「库打开代次 + `total_changes()`」，任何写入都会变化，供只读缓存（如词法索引）判断是否过期。
+- 基准：`pnpm --filter @zhicang/desktop bench`（`ZHICANG_BENCH_N` 调规模，默认 2 万条）。
+
 ## 共享类型（`packages/shared/src/types.ts`）
 
 桌面端 / 后端 / 门户共用，保证契约一致。核心类型：
@@ -116,11 +127,11 @@ erDiagram
 | `Product` | 售卖产品：名称、plan、价格（分）、币种、有效天数、最大设备数、上下架、排序 |
 | `Order` | 订单：产品、email、金额、支付渠道、状态（pending/paid/failed/refunded）、关联激活码 |
 | `TagDict` | 全局标签词典（后台维护，供 AI 富化对齐） |
-| `SyncItem` | 云同步记录：`(email, urlHash)` 唯一，payload 为 JSON 的 `SyncPushItem` |
+| `SyncItem` | 云同步记录：`(email, urlHash)` 唯一，payload 为 JSON 的 `SyncPushItem`；`updatedAtMs`（客户端修改时间，LWW 比较）、`syncedAtMs`（服务端接收时间，拉取游标，索引 `(email, syncedAtMs)`） |
 
 ## 相关源码
 
-- `apps/desktop/src/main/db.ts`
+- `apps/desktop/src/main/db.ts`、`apps/desktop/bench/library.bench.ts`（数据层基准）、`apps/desktop/test/optimization.test.ts`
 - `packages/shared/src/types.ts`
 - `apps/backend/src/db/entities.ts` / `data-source.ts`
 

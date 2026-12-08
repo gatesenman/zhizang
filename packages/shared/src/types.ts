@@ -147,6 +147,10 @@ export interface SyncPushItem {
 export interface SyncResponse {
   items: SyncPushItem[];
   serverTime: number;
+  // 服务端还有未下发的变更时为 true，客户端应以 nextSince 作为 since 继续拉取。
+  // 旧版服务端不返回这两个字段，视为一次拉完。
+  hasMore?: boolean;
+  nextSince?: number;
 }
 
 export interface LlmConfig {

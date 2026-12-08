@@ -52,7 +52,8 @@ import {
   getSetting,
   setSetting,
   listBookmarksForGraph,
-  upsertEmbedding,
+  upsertEmbeddings,
+  listLinkTargets,
   clearEmbeddings,
   embeddingStats,
 } from './db';
@@ -208,8 +209,9 @@ function resumePending(): void {
 
 // 批量探活：并发受限，逐条更新并广播进度
 async function checkAllLinks(): Promise<{ checked: number; dead: number }> {
-  const { items } = queryBookmarks({ limit: 100000, offset: 0 });
+  const items = listLinkTargets();
   let checked = 0;
+  let lastProgressAt = 0;
   let dead = 0;
   const concurrency = 6;
   let cursor = 0;
@@ -221,7 +223,12 @@ async function checkAllLinks(): Promise<{ checked: number; dead: number }> {
       if (status === 'dead') dead++;
       updateBookmark(b.id, { httpStatus: code, lastCheckAt: Date.now(), status });
       checked++;
-      broadcast('links:progress', { checked, total: items.length, dead });
+      // 进度事件节流：大库探活时不必每条都推一次，结束时必发最后一条。
+      const now = Date.now();
+      if (checked === items.length || now - lastProgressAt >= 200) {
+        lastProgressAt = now;
+        broadcast('links:progress', { checked, total: items.length, dead });
+      }
       const updated = getBookmark(b.id);
       if (updated) broadcast('bookmark:updated', updated);
     }
@@ -505,7 +512,7 @@ function registerIpc(): void {
   );
   // 渲染层（本地模型）算好向量后回传保存
   ipcMain.handle('graph:storeVectors', (_e, items: { id: number; vec: number[] }[], model: string) => {
-    for (const it of items) upsertEmbedding(it.id, model, Float32Array.from(it.vec));
+    upsertEmbeddings(items.map((it) => ({ id: it.id, vec: Float32Array.from(it.vec) })), model);
     return embeddingStats();
   });
   ipcMain.handle('graph:clearVectors', () => {
@@ -524,7 +531,7 @@ function registerIpc(): void {
     for (let i = 0; i < docs.length; i += batch) {
       const slice = docs.slice(i, i + batch);
       const vecs = await apiEmbed(slice.map((d) => docText(d)), llm, model);
-      slice.forEach((d, k) => upsertEmbedding(d.id, `api:${model}`, vecs[k]));
+      upsertEmbeddings(slice.map((d, k) => ({ id: d.id, vec: vecs[k] })), `api:${model}`);
       done += slice.length;
       broadcast('graph:progress', { done, total: docs.length });
     }

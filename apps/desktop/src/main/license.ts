@@ -32,7 +32,10 @@ export function getBackendUrl(): string {
 
 export function setBackendUrl(url: string): void {
   const next = normalizeApiBase(url);
-  if (getBackendUrl() !== next) setSetting('last_sync_at', '0');
+  if (getBackendUrl() !== next) {
+    setSetting('last_sync_at', '0');
+    setSetting('sync_push_cursor', '0');
+  }
   setSetting(BACKEND_URL_KEY, next);
 }
 

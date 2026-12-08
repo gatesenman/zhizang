@@ -13,6 +13,7 @@ import type {
   SemanticHit,
 } from '@zhicang/shared';
 import {
+  dataVersion,
   getAllEmbeddings,
   listBookmarksForGraph,
   listCategories,
@@ -131,6 +132,28 @@ export function cosineDense(a: Float32Array, b: Float32Array): number {
   return dot / (Math.sqrt(na) * Math.sqrt(nb) || 1);
 }
 
+// ---------- 词法索引缓存 ----------
+// 读取全库 + 拟合 TF-IDF + 编码全部文档是语义检索/图谱里最贵的一步。
+// 按库内容版本缓存：库没有写入时，连续检索、反复打开图谱都复用同一份索引。
+interface LexicalIndex {
+  version: string;
+  docs: GraphDoc[];
+  tfidf: TfIdf;
+  vecs: SparseVec[];
+}
+let lexicalIndex: LexicalIndex | null = null;
+
+function getLexicalIndex(): LexicalIndex {
+  const version = dataVersion();
+  if (lexicalIndex?.version === version) return lexicalIndex;
+  const docs = listBookmarksForGraph() as GraphDoc[];
+  const texts = docs.map((d) => docText(d));
+  const tfidf = new TfIdf();
+  tfidf.fit(texts);
+  lexicalIndex = { version, docs, tfidf, vecs: texts.map((t) => tfidf.encode(t)) };
+  return lexicalIndex;
+}
+
 // ---------- API 嵌入（OpenAI 兼容 /embeddings） ----------
 export async function apiEmbed(texts: string[], cfg: LlmConfig, model: string): Promise<Float32Array[]> {
   const base = (cfg.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
@@ -154,10 +177,11 @@ export async function apiEmbed(texts: string[], cfg: LlmConfig, model: string): 
 const CAT_COLORS = ['#6366f1', '#0ea5e9', '#22c55e', '#f59e0b', '#ef4444', '#a855f7', '#ec4899', '#14b8a6'];
 
 function semanticEdges(
-  docs: GraphDoc[],
+  index: LexicalIndex,
   k: number,
   threshold: number,
 ): GraphLink[] {
+  const docs = index.docs;
   if (docs.length < 2) return [];
   const dense = getAllEmbeddings();
   const denseById = new Map(dense.map((e) => [e.id, e.vec]));
@@ -171,10 +195,7 @@ function semanticEdges(
     const vecs = docs.map((d) => denseById.get(d.id)!);
     sim = (i, j) => cosineDense(vecs[i], vecs[j]);
   } else {
-    const tfidf = new TfIdf();
-    const texts = docs.map((d) => docText(d));
-    tfidf.fit(texts);
-    const vecs = texts.map((t) => tfidf.encode(t));
+    const vecs = index.vecs;
     sim = (i, j) => cosineSparse(vecs[i], vecs[j]);
     effThreshold = Math.min(threshold, 0.12);
   }
@@ -186,13 +207,19 @@ function semanticEdges(
 
   const seen = new Set<string>();
   const links: GraphLink[] = [];
+  // 相似度对称：每对只算一次，同时记入两端的候选表（计算量减半，结果不变）。
+  const candidates: { j: number; s: number }[][] = Array.from({ length: limit }, () => []);
   for (let i = 0; i < limit; i++) {
-    const scores: { j: number; s: number }[] = [];
-    for (let j = 0; j < limit; j++) {
-      if (i === j) continue;
+    for (let j = i + 1; j < limit; j++) {
       const s = sim(i, j);
-      if (s >= effThreshold) scores.push({ j, s });
+      if (s >= effThreshold) {
+        candidates[i].push({ j, s });
+        candidates[j].push({ j: i, s });
+      }
     }
+  }
+  for (let i = 0; i < limit; i++) {
+    const scores = candidates[i];
     scores.sort((a, b) => b.s - a.s);
     for (const { j, s } of scores.slice(0, k)) {
       const key = i < j ? `${i}-${j}` : `${j}-${i}`;
@@ -210,7 +237,8 @@ function semanticEdges(
 }
 
 export function buildGraph(opts: GraphOptions): GraphData {
-  const docs = listBookmarksForGraph() as GraphDoc[];
+  const index = getLexicalIndex();
+  const docs = index.docs;
   const cats = listCategories();
   const catColor = new Map<number, string>();
   cats.forEach((c, idx) => catColor.set(c.id, c.color || CAT_COLORS[idx % CAT_COLORS.length]));
@@ -272,7 +300,7 @@ export function buildGraph(opts: GraphOptions): GraphData {
 
   // 语义近邻边
   if (opts.semantic) {
-    links.push(...semanticEdges(docs, opts.semanticK || 3, opts.semanticThreshold ?? 0.55));
+    links.push(...semanticEdges(index, opts.semanticK || 3, opts.semanticThreshold ?? 0.55));
   }
 
   // 去掉指向不存在节点的边（理论上不会发生）
@@ -284,13 +312,10 @@ export function buildGraph(opts: GraphOptions): GraphData {
 // ---------- 语义检索 ----------
 // 用 TF-IDF 在当前文档集合内检索（lexical）
 export function lexicalSearch(query: string, k: number): SemanticHit[] {
-  const docs = listBookmarksForGraph() as GraphDoc[];
+  const { docs, tfidf, vecs } = getLexicalIndex();
   if (!docs.length) return [];
-  const texts = docs.map((d) => docText(d));
-  const tfidf = new TfIdf();
-  tfidf.fit(texts);
   const qv = tfidf.encode(query);
-  const hits = docs.map((d, i) => ({ id: d.id, score: cosineSparse(qv, tfidf.encode(texts[i])) }));
+  const hits = docs.map((d, i) => ({ id: d.id, score: cosineSparse(qv, vecs[i]) }));
   return hits
     .filter((h) => h.score > 0)
     .sort((a, b) => b.score - a.score)

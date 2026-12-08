@@ -21,7 +21,7 @@ const port = reservation.address().port; await new Promise((done) => reservation
 const base = `http://127.0.0.1:${port}/api`;
 const child = spawn(process.execPath, [join(root, 'apps/backend/dist/main.js')], {
   cwd: join(root, 'apps/backend'),
-  env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), DATABASE_URL: '', SQLITE_PATH: join(dir, 'smoke.db'), JWT_SECRET: randomUUID(), LICENSE_PRIVATE_KEY: privateKey, LICENSE_PUBLIC_KEY: publicKey, PUBLIC_BASE_URL: `http://127.0.0.1:${port}`, PORTAL_URL: 'http://localhost:3002' },
+  env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), DATABASE_URL: process.env.ZHICANG_SMOKE_DATABASE_URL || '', SQLITE_PATH: join(dir, 'smoke.db'), JWT_SECRET: randomUUID(), LICENSE_PRIVATE_KEY: privateKey, LICENSE_PUBLIC_KEY: publicKey, PUBLIC_BASE_URL: `http://127.0.0.1:${port}`, PORTAL_URL: 'http://localhost:3002' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let output = '';
@@ -77,8 +77,35 @@ try {
   const removed = await post('/sync', { since: 0, items: [{ ...item, deleted: true, updatedAt: item.updatedAt + 10 }] }, token);
   assert.equal((await removed.json()).items.find((x) => x.urlHash === item.urlHash).deleted, true);
   assert.equal((await post('/sync', { since: 0, items: [] }, token + 'tampered')).status, 401);
+  // 大批量：单次请求体远超 100KB，批量 upsert，重复推送幂等，超过上限被拒。
+  const bulk = (from, n, at) => Array.from({ length: n }, (_, i) => ({ ...item, urlHash: `bulk-${from + i}`, url: `https://example.test/bulk/${from + i}`, notes: 'n'.repeat(400), updatedAt: at }));
+  const t0 = Date.now();
+  const first = await post('/sync', { since: Number.MAX_SAFE_INTEGER, items: bulk(0, 2000, t0) }, token);
+  assert.equal(first.status, 201); assert.equal((await first.json()).items.length, 0);
+  assert.equal((await post('/sync', { since: Number.MAX_SAFE_INTEGER, items: [...bulk(2000, 1000, t0), ...bulk(2000, 1000, t0 - 5)] }, token)).status, 201);
+  assert.equal((await post('/sync', { since: 0, items: bulk(0, 2001, t0) }, token)).status, 400);
+  assert.equal((await post('/sync', { since: 0, items: [{ url: 'https://example.test/no-hash' }] }, token)).status, 400);
+  // 分页拉取：沿 nextSince 翻页直到 hasMore=false，3000 条一条不漏、不重复。
+  const seen = new Map(); let since = 0; let pages = 0; let last;
+  do {
+    last = await (await post('/sync', { since, items: [] }, token)).json();
+    for (const x of last.items) { assert.ok(!seen.has(x.urlHash), 'duplicate across pages'); seen.set(x.urlHash, x); }
+    assert.ok(last.items.length <= 3000);
+    since = last.nextSince; pages++;
+  } while (last.hasMore && pages < 20);
+  assert.ok(pages >= 2, 'expected more than one page');
+  assert.equal([...seen.keys()].filter((k) => k.startsWith('bulk-')).length, 3000);
+  assert.equal(seen.get('bulk-2500').updatedAt, t0);
+  // 另一台设备稍后才推送一条「修改时间很早」的离线变更：按服务端接收时间下发，不会被游标跳过。
+  const cursor = last.serverTime;
+  await new Promise((r) => setTimeout(r, 5));
+  await post('/sync', { since: Number.MAX_SAFE_INTEGER, items: [{ ...item, urlHash: 'offline-edit', url: 'https://example.test/offline', updatedAt: 1000 }] }, token);
+  const late = await (await post('/sync', { since: cursor, items: [] }, token)).json();
+  assert.deepEqual(late.items.map((x) => x.urlHash), ['offline-edit']);
+  assert.equal(late.hasMore, false);
   assert.ok(output.includes('[邮件:console]'));
-  assert.ok(readFileSync(join(dir, 'smoke.db')).subarray(0, 16).toString().startsWith('SQLite format 3'));
+  // 默认用一次性 SQLite；设置 ZHICANG_SMOKE_DATABASE_URL 可对一次性 PostgreSQL 跑同一套流程。
+  if (!process.env.ZHICANG_SMOKE_DATABASE_URL) assert.ok(readFileSync(join(dir, 'smoke.db')).subarray(0, 16).toString().startsWith('SQLite format 3'));
   console.log('PASS: real HTTP + SQLite health/products → MOCK checkout/fulfillment/idempotency → signed activation → authenticated sync push/pull/LWW/deletion. Console mail only. No live payment/email tested.');
 } catch (error) {
   console.error(output); throw error;
