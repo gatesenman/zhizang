@@ -767,6 +767,7 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
 .zc-library-actions .ant-btn-primary { color: #fff; }
 .zc-sort-select { width: 140px; font-size: 12px; }
 .zc-sort-select.ant-select .ant-select-selector { border: 0; background: transparent; box-shadow: none; }
+.zc-toolbar-more { display: none; }
 .zc-library-workspace .zc-batchbar { color: var(--zc-accent); background: var(--zc-accent-soft); border-color: var(--zc-accent); gap: 2px; }
 .zc-library-workspace .zc-batchbar > .anticon { display: none; }
 .zc-library-workspace .zc-batchbar > span { font-size: 12px; white-space: nowrap; padding-left: 4px; }
@@ -819,12 +820,20 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
 .zc-detail-shell .zc-empty > .anticon { font-size: 24px !important; padding: 12px; border-radius: 12px; }
 .zc-reader-loading { min-height: 180px; }
 @container (max-width: 470px) {
-  .zc-library-actions .zc-paste-action, .zc-library-actions .zc-show-preview-action, .zc-library-actions .zc-filter-action { width: 30px; padding-inline: 0; }
-  .zc-library-actions .zc-paste-action > span:not(.anticon), .zc-library-actions .zc-show-preview-action > span:not(.anticon), .zc-library-actions .zc-filter-action > span:not(.anticon) { display: none; }
-  .zc-library-actions .zc-sort-select { width: 110px; }
-  .zc-library-controls > .ant-btn { padding-inline: 5px; }
+  .zc-library-actions .zc-paste-action, .zc-library-actions .zc-show-preview-action, .zc-library-controls > .ant-btn:not(.zc-toolbar-more) { display: none; }
+  .zc-library-actions .zc-sort-select { width: min(118px, 42cqi); }
+  .zc-library-controls .zc-toolbar-more { display: inline-flex; padding-inline: 7px; }
+  .zc-library-controls { margin-left: auto; }
   .zc-list-item .zc-card-actions { display: none; }
   .zc-list-item:focus-within .zc-card-actions { display: flex; }
+}
+@container (max-width: 620px) {
+  .zc-bookmark-table .zc-table-header, .zc-bookmark-table .zc-table-row { grid-template-columns: 28px minmax(160px, 1fr) var(--zc-table-domain) var(--zc-table-added); }
+  .zc-bookmark-table .zc-table-category, .zc-bookmark-table .zc-table-tags, .zc-bookmark-table .zc-table-category-head, .zc-bookmark-table .zc-table-tags-head { display: none; }
+}
+@container (max-width: 460px) {
+  .zc-bookmark-table .zc-table-header, .zc-bookmark-table .zc-table-row { grid-template-columns: 28px minmax(min(160px, calc(100cqi - var(--zc-table-added) - 28px)), 1fr) var(--zc-table-added); }
+  .zc-bookmark-table .zc-table-domain, .zc-bookmark-table .zc-table-domain-head { display: none; }
 }
 /* Below split-pane viability, details become a focusable reading sheet, not a squeezed column. */
 @container (max-width: 710px) {
@@ -873,3 +882,40 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
 .zc-wincontrols button:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
 .zc-wincontrols button.is-close:hover { background: #e5484d; color: #fff; }
 .zc-wincontrols button:focus-visible { outline: 2px solid var(--zc-accent); outline-offset: -2px; }
+
+.zc-bookmark-table { min-width: 0; color: var(--zc-ink); }
+.zc-table-header, .zc-table-row {
+  display: grid;
+  grid-template-columns: 28px minmax(160px, 1fr) var(--zc-table-domain) var(--zc-table-category) var(--zc-table-tags) var(--zc-table-added);
+  min-width: 0;
+}
+.zc-table-header { height: 30px; align-items: center; background: var(--zc-canvas); border-bottom: 1px solid var(--zc-line); color: var(--zc-muted); font-size: 11px; font-weight: 600; }
+.zc-table-row { position: relative; height: 30px; align-items: center; border-bottom: 1px solid var(--zc-line); background: var(--zc-surface); cursor: pointer; }
+.zc-table-row:hover { background: var(--zc-canvas); }
+.zc-table-row.selected, .zc-table-row.picked { background: var(--zc-accent-soft); }
+.zc-table-row.selected { box-shadow: inset 2px 0 var(--zc-accent); }
+.zc-table-row:focus-visible { outline: 2px solid var(--zc-accent); outline-offset: -2px; z-index: 1; }
+.zc-table-cell { position: relative; display: flex; align-items: center; min-width: 0; height: 30px; overflow: hidden; padding: 0 6px; }
+.zc-table-check-cell { justify-content: center; padding: 0; }
+.zc-table-title-cell { gap: 5px; padding-right: 94px; }
+.zc-table-title-cell > .zc-fav { flex: 0 0 14px; }
+.zc-table-title-cell .ant-typography { flex: 1 1 auto; min-width: 0; margin: 0; }
+.zc-table-ellipsis { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.zc-table-pin { flex: 0 0 auto; color: var(--zc-accent); font-size: 11px; }
+.zc-table-star { flex: 0 0 auto; color: #faad14; font-size: 11px; }
+.zc-table-dead { flex: 0 0 auto; color: #ff4d4f; font-size: 11px; }
+.zc-table-tags { gap: 3px; white-space: nowrap; }
+.zc-table-tags .ant-tag { flex: 0 1 auto; min-width: 0; max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zc-table-added { color: var(--zc-muted); font-size: 11px; }
+.zc-table-header button { min-width: 0; overflow: hidden; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+.zc-table-header button:hover { color: var(--zc-accent); }
+.zc-table-head-cell { justify-content: space-between; padding-right: 7px; }
+.zc-table-head-cell > span:first-child, .zc-table-head-cell > button { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.zc-table-resize { position: absolute; z-index: 2; top: 0; right: -3px; width: 8px; height: 30px; cursor: col-resize; touch-action: none; }
+.zc-table-resize::after { position: absolute; top: 7px; bottom: 7px; left: 3px; width: 1px; background: transparent; content: ''; }
+.zc-table-resize:hover::after, .zc-table-resize:focus-visible::after { background: var(--zc-accent); }
+.zc-table-resize:focus-visible { outline: none; }
+.zc-table-title-cell .zc-card-actions { position: absolute; top: 1px; right: 2px; display: flex; gap: 2px; padding-left: 6px; background: var(--zc-surface); opacity: 0; pointer-events: none; transform: none; }
+.zc-table-row:hover .zc-table-title-cell .zc-card-actions, .zc-table-row:focus-within .zc-table-title-cell .zc-card-actions { opacity: 1; pointer-events: auto; }
+.zc-table-title-cell .zc-act { width: 24px; height: 24px; padding: 0; background: var(--zc-surface); box-shadow: none; }
+.zc-table-row .zc-unread-dot { width: 6px; height: 6px; flex: 0 0 6px; }

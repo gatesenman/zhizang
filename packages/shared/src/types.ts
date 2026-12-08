@@ -55,6 +55,7 @@ export type BookmarkSort =
   | 'created_desc'
   | 'created_asc'
   | 'title_asc'
+  | 'title_desc'
   | 'visited_desc'
   | 'visit_count_desc'
   | 'manual';
