@@ -21,6 +21,7 @@ import type { Category } from '@zhicang/shared';
 import { tagColor } from '../util';
 import { useI18n } from '../i18n';
 import { formatKeys } from '../shortcuts';
+import { promptInput } from './promptInput';
 
 const DND_MIME = 'application/zhicang-ids';
 const CAT_MIME = 'application/zhicang-cat';
@@ -201,26 +202,22 @@ export default function Sidebar(): React.ReactElement {
   };
 
   const addSiblingCategory = (parentId: number | null): void => {
-    let val = '';
-    let instance: ReturnType<typeof modal.confirm> | null = null;
-    const submit = async (): Promise<void> => {
-      if (!val.trim()) return;
-      await window.api.categories.create(val.trim(), parentId);
-      await loadCategories();
-      message.success(t('sidebar.siblingCreated'));
-    };
-    instance = modal.confirm({
+    promptInput(modal, {
       title: t('sidebar.siblingTitle'),
       icon: <PlusOutlined />,
-      content: <Input autoFocus placeholder={t('sidebar.siblingNamePlaceholder')} onChange={(e) => (val = e.target.value)} onPressEnter={() => {
-        if (!val.trim()) return;
-        instance?.destroy();
-        void submit().catch((e) => message.error(String(e?.message ?? e)));
-      }} />,
-      autoFocusButton: null,
+      placeholder: t('sidebar.siblingNamePlaceholder'),
       okText: t('common.create'),
       cancelText: t('common.cancel'),
-      onOk: submit,
+      onSubmit: async (value) => {
+        try {
+          await window.api.categories.create(value, parentId);
+          await loadCategories();
+          message.success(t('sidebar.siblingCreated'));
+        } catch (error) {
+          message.error(String(error instanceof Error ? error.message : error));
+          throw error;
+        }
+      },
     });
   };
 
@@ -254,51 +251,43 @@ export default function Sidebar(): React.ReactElement {
   };
 
   const addSubCategory = (parentId: number, parentName: string): void => {
-    let val = '';
-    let instance: ReturnType<typeof modal.confirm> | null = null;
-    const submit = async (): Promise<void> => {
-      if (!val.trim()) return;
-      await window.api.categories.create(val.trim(), parentId);
-      setExpanded((m) => ({ ...m, [parentId]: true }));
-      await loadCategories();
-      message.success(t('sidebar.subCreated'));
-    };
-    instance = modal.confirm({
+    promptInput(modal, {
       title: t('sidebar.subUnder', { name: parentName }),
       icon: <PlusOutlined />,
-      content: <Input autoFocus placeholder={t('sidebar.subNamePlaceholder')} onChange={(e) => (val = e.target.value)} onPressEnter={() => {
-        if (!val.trim()) return;
-        instance?.destroy();
-        void submit().catch((e) => message.error(String(e?.message ?? e)));
-      }} />,
-      autoFocusButton: null,
+      placeholder: t('sidebar.subNamePlaceholder'),
       okText: t('common.create'),
       cancelText: t('common.cancel'),
-      onOk: submit,
+      onSubmit: async (value) => {
+        try {
+          await window.api.categories.create(value, parentId);
+          setExpanded((m) => ({ ...m, [parentId]: true }));
+          await loadCategories();
+          message.success(t('sidebar.subCreated'));
+        } catch (error) {
+          message.error(String(error instanceof Error ? error.message : error));
+          throw error;
+        }
+      },
     });
   };
 
   const renameCategory = useCallback((id: number, old: string): void => {
-    let val = old;
-    let instance: ReturnType<typeof modal.confirm> | null = null;
-    const submit = async (): Promise<void> => {
-      if (!val.trim()) return;
-      await window.api.categories.rename(id, val.trim());
-      await loadCategories();
-      message.success(t('sidebar.renamed'));
-    };
-    instance = modal.confirm({
+    promptInput(modal, {
       title: t('sidebar.renameCategory'),
       icon: <EditOutlined />,
-      content: <Input autoFocus defaultValue={old} onChange={(e) => (val = e.target.value)} onPressEnter={() => {
-        if (!val.trim()) return;
-        instance?.destroy();
-        void submit().catch((e) => message.error(String(e?.message ?? e)));
-      }} />,
-      autoFocusButton: null,
+      defaultValue: old,
       okText: t('common.save'),
       cancelText: t('common.cancel'),
-      onOk: submit,
+      onSubmit: async (value) => {
+        try {
+          await window.api.categories.rename(id, value);
+          await loadCategories();
+          message.success(t('sidebar.renamed'));
+        } catch (error) {
+          message.error(String(error instanceof Error ? error.message : error));
+          throw error;
+        }
+      },
     });
   }, [loadCategories, message, modal, t]);
 
@@ -322,31 +311,26 @@ export default function Sidebar(): React.ReactElement {
   };
 
   const renameTag = (oldName: string): void => {
-    let value = oldName;
-    let instance: ReturnType<typeof modal.confirm> | null = null;
-    const submit = async (): Promise<void> => {
-      const newName = value.trim();
-      if (!newName) return;
-      if (newName === oldName) return;
-      await window.api.tags.rename(oldName, newName);
-      const current = useStore.getState().query.tags ?? [];
-      const next = [...new Set(current.map((tag) => tag === oldName ? newName : tag))];
-      if (current.includes(oldName)) await refreshTagChange(next);
-      else await Promise.all([loadTags(), loadBookmarks()]);
-      message.success(t('sidebar.tagRenamed'));
-    };
-    instance = modal.confirm({
+    promptInput(modal, {
       title: t('sidebar.renameTagTitle'),
-      icon: <EditOutlined />,
-      content: <Input autoFocus defaultValue={oldName} onChange={(e) => { value = e.target.value; }} onPressEnter={() => {
-        if (!value.trim()) return;
-        instance?.destroy();
-        void submit().catch((e) => message.error(String(e?.message ?? e)));
-      }} />,
-      autoFocusButton: null,
+      icon: <TagsOutlined />,
+      defaultValue: oldName,
       okText: t('common.save'),
       cancelText: t('common.cancel'),
-      onOk: submit,
+      onSubmit: async (newName) => {
+        if (newName === oldName) return;
+        try {
+          await window.api.tags.rename(oldName, newName);
+          const current = useStore.getState().query.tags ?? [];
+          const next = [...new Set(current.map((tag) => tag === oldName ? newName : tag))];
+          if (current.includes(oldName)) await refreshTagChange(next);
+          else await Promise.all([loadTags(), loadBookmarks()]);
+          message.success(t('sidebar.tagRenamed'));
+        } catch (error) {
+          message.error(String(error instanceof Error ? error.message : error));
+          throw error;
+        }
+      },
     });
   };
 

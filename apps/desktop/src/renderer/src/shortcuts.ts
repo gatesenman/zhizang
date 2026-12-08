@@ -59,6 +59,11 @@ export function isEditableTarget(el: EventTarget | null): boolean {
   return el.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .ant-select, .zc-note-editor, [role="combobox"], webview') != null;
 }
 
+export function isInteractiveTarget(el: EventTarget | null): boolean {
+  if (typeof Element === 'undefined' || !(el instanceof Element)) return false;
+  return el.closest('button, a[href], [role="button"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="switch"], [role="slider"], [role="separator"], [role="option"], .ant-checkbox-wrapper, .zc-sider') != null;
+}
+
 export function listKeyAction(
   e: { key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean },
   platform: string,
