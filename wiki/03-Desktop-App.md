@@ -211,6 +211,6 @@ apps/desktop/src/
 
 ### 紧凑表格列表（#13）
 
-- 列表模式使用 30px 行高的表格，包含标题、域名、分类、标签与添加时间；标题支持 `title_asc` / `title_desc`（SQLite `NOCASE`），添加时间支持新旧排序。四个数据列可拖动调整宽度，双击恢复默认，宽度写入 localStorage。
+- 列表模式使用 28px 行高的表格，包含标题、域名、分类、标签与添加时间；标题支持 `title_asc` / `title_desc`（SQLite `NOCASE`），添加时间支持新旧排序。四个数据列可拖动调整宽度，双击恢复默认，宽度写入 localStorage。
 - 行支持 Shift 范围选择、Ctrl/Cmd 切换选择，表头复选框选择当前页；行上下文菜单、拖放与键盘打开预览保留。列在列表面板较窄时逐级收起，工具栏空间不足时将粘贴、展开详情、筛选和全选收纳到「更多」菜单。
 - 相关源码：`renderer/src/components/{BookmarkPanel,BookmarkTable,BookmarkItemParts,ListToolbar}.tsx`、`renderer/src/selection.ts`、`renderer/src/layout.ts`、`renderer/src/styles.css`、`main/db.ts`、`packages/shared/src/types.ts`、`renderer/src/i18n.tsx`。测试：`test/selection.test.ts`、`test/layout.test.ts`、`test/library.test.ts`。
