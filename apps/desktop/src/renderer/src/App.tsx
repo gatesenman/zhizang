@@ -36,7 +36,7 @@ import WindowControls from './components/WindowControls';
 import { useItemActions } from './components/BookmarkItemParts';
 import { LIST_PANE, SIDER_PANE, SIDER_COLLAPSED_KEY, loadPane, savePane } from './layout';
 import { applyClickSelection } from './selection';
-import { isEditableTarget, listKeyAction } from './shortcuts';
+import { isEditableTarget, isInteractiveTarget, listKeyAction } from './shortcuts';
 
 // 弹窗/面板按需懒加载：仅在打开时才加载对应代码块，缩小启动主包、加快冷启动。
 // 其中 GraphModal 依赖较重的 react-force-graph-2d（含 d3），收益最明显。
@@ -207,6 +207,22 @@ export default function App(): React.ReactElement {
 
       const action = listKeyAction(e, window.api.platform);
       if (!action) return;
+      const categoryElement = action === 'rename' && document.activeElement instanceof HTMLElement
+        ? document.activeElement.closest<HTMLElement>('[data-category-id]')
+        : null;
+      const categoryId = Number(categoryElement?.dataset.categoryId);
+      if (action === 'rename' && categoryId) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('zc:rename-category', { detail: { id: categoryId } }));
+        return;
+      }
+      if (
+        action === 'prev' || action === 'next' || action === 'extendPrev' || action === 'extendNext'
+        || action === 'open' || action === 'togglePreview' || action === 'delete' || action === 'star'
+        || action === 'escape' || action === 'contextMenu' || action === 'rename'
+      ) {
+        if (isInteractiveTarget(e.target)) return;
+      }
       const state = useStore.getState();
       const orderedIds = state.bookmarks.map((bookmark) => bookmark.id);
       const currentId = state.selectedId;
@@ -290,13 +306,7 @@ export default function App(): React.ReactElement {
         }
       } else if (action === 'rename') {
         e.preventDefault();
-        const categoryElement = document.activeElement instanceof HTMLElement
-          ? document.activeElement.closest<HTMLElement>('[data-category-id]')
-          : null;
-        const categoryId = Number(categoryElement?.dataset.categoryId);
-        if (categoryId) {
-          window.dispatchEvent(new CustomEvent('zc:rename-category', { detail: { id: categoryId } }));
-        } else if (current && state.nav.type !== 'trash') {
+        if (current && state.nav.type !== 'trash') {
           void runtime.runItemAction('rename', current);
         }
       } else if (action === 'selectAll') {

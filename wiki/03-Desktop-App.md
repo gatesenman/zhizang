@@ -246,7 +246,7 @@ apps/desktop/src/
 | 列表 | Esc | 清除多选；否则收起预览 |
 | 列表 | Shift+F10 / ContextMenu | 打开当前项上下文菜单 |
 
-- 列表键操作跳过输入框、文本编辑区、下拉选择等可编辑目标；有可见 Modal 或打开的 Dropdown 时不分发列表操作。选中项仍可通过鼠标 / 键盘聚焦并打开；删除后按原列表顺序选中下一项。
+- 列表键操作跳过输入框、文本编辑区、下拉选择等可编辑目标，也跳过按钮、链接、菜单项、标签页、复选框、滑块、分隔线、选项和侧栏控件；有可见 Modal 或打开的 Dropdown 时不分发列表操作。F2 在聚焦的分类项上仍可重命名分类。选中项仍可通过鼠标 / 键盘聚焦并打开；删除后按原列表顺序选中下一项。
 - 收藏右键菜单提供预览、浏览器打开、复制链接、星标、置顶、已读状态、移动分类、加标签、重命名、快照、链接检查、重新富化与移入回收站。分类菜单保留重命名 / 新建子分类 / 新建同级 / 删除；标签右键支持重命名与确认删除。重命名标签时会合并已存在的同名标签并刷新关联收藏的 FTS。
-- 含输入框的确认弹窗可直接在输入框回车提交；粘贴导入、分类、智能目录和新增收藏等普通弹窗打开后聚焦首个输入框。
-- 相关源码：`renderer/src/shortcuts.ts`、`renderer/src/selection.ts`、`renderer/src/App.tsx`、`renderer/src/components/{BookmarkItemParts,BookmarkPanel,BookmarkTable,Sidebar,ListToolbar,SettingsModal,PasteImportModal,SmartFolderModal,AddBookmarkModal}.tsx`、`main/{menu,db,index}.ts`、`preload/index.ts`。测试：`test/shortcuts.test.ts`、`test/library.test.ts`、`test/menu.test.ts`。
+- 含输入框的确认弹窗统一通过 `components/promptInput.tsx` 创建；组件在挂载和对话框开场动画后聚焦输入框，重命名时选中已有文本，非空内容可按 Enter 提交，提交失败或输入为空时弹窗保持打开。粘贴导入、分类、智能目录和新增收藏等普通弹窗打开后聚焦首个输入框。
+- 相关源码：`renderer/src/shortcuts.ts`、`renderer/src/selection.ts`、`renderer/src/App.tsx`、`renderer/src/components/{promptInput,BookmarkItemParts,BookmarkPanel,BookmarkTable,Sidebar,ListToolbar,SettingsModal,PasteImportModal,SmartFolderModal,AddBookmarkModal}.tsx`、`main/{menu,db,index}.ts`、`preload/index.ts`。测试：`test/shortcuts.test.ts`、`test/library.test.ts`、`test/menu.test.ts`。

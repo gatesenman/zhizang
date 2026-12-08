@@ -1,5 +1,5 @@
 import React from 'react';
-import { Tag, Tooltip, Dropdown, Input, App as AntApp } from 'antd';
+import { Tag, Tooltip, Dropdown, App as AntApp } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   ReloadOutlined,
@@ -24,6 +24,7 @@ import { useStore } from '../store';
 import { tagColor, domainOf, faviconCandidates } from '../util';
 import { useI18n, type Translate } from '../i18n';
 import { formatKeys } from '../shortcuts';
+import { promptInput } from './promptInput';
 
 export function Favicon({ b, size = 18 }: { b: Bookmark; size?: number }): React.ReactElement {
   const style = { width: size, height: size };
@@ -123,54 +124,41 @@ export function useItemActions(): (key: string, b: Bookmark, onDelete?: () => Pr
         message.error(t('bookmark.copyFailed'));
       }
     } else if (key === 'tag') {
-      let value = '';
-      let instance: ReturnType<typeof modal.confirm> | null = null;
-      const submit = async (): Promise<void> => {
-        if (!value.trim()) {
-          message.warning(t('bookmark.enterTag'));
-          return;
-        }
-        await window.api.bookmarks.addTag([b.id], value.trim());
-        await Promise.all([s.loadBookmarks(), s.loadTags()]);
-        message.success(t('bookmark.tagAdded'));
-      };
-      instance = modal.confirm({
+      promptInput(modal, {
         title: t('bookmark.addTag'),
-        content: <Input autoFocus placeholder={t('toolbar.tagNamePlaceholder')} onChange={(e) => { value = e.target.value; }} onPressEnter={() => {
-          if (!value.trim()) return;
-          instance?.destroy();
-          void submit().catch((e) => message.error(String(e?.message ?? e)));
-        }} />,
-        autoFocusButton: null,
+        icon: <TagsOutlined />,
+        placeholder: t('toolbar.tagNamePlaceholder'),
         okText: t('toolbar.tagAdd'),
         cancelText: t('common.cancel'),
-        onOk: submit,
+        onSubmit: async (tag) => {
+          try {
+            await window.api.bookmarks.addTag([b.id], tag);
+            await Promise.all([s.loadBookmarks(), s.loadTags()]);
+            message.success(t('bookmark.tagAdded'));
+          } catch (error) {
+            message.error(String(error instanceof Error ? error.message : error));
+            throw error;
+          }
+        },
       });
     } else if (key === 'rename') {
-      let value = b.title;
-      let instance: ReturnType<typeof modal.confirm> | null = null;
-      const submit = async (): Promise<void> => {
-        const title = value.trim();
-        if (!title) {
-          message.warning(t('bookmark.enterTitle'));
-          return;
-        }
-        const updated = await window.api.bookmarks.update(b.id, { title });
-        s.applyUpdatedBookmark(updated);
-        await s.loadBookmarks();
-        message.success(t('bookmark.renamed'));
-      };
-      instance = modal.confirm({
-        title: t('bookmark.rename'),
-        content: <Input autoFocus defaultValue={b.title} onChange={(e) => { value = e.target.value; }} onPressEnter={() => {
-          if (!value.trim()) return;
-          instance?.destroy();
-          void submit().catch((e) => message.error(String(e?.message ?? e)));
-        }} />,
-        autoFocusButton: null,
+      promptInput(modal, {
+        title: t('bookmark.renameTitle'),
+        icon: <EditOutlined />,
+        defaultValue: b.title,
         okText: t('common.save'),
         cancelText: t('common.cancel'),
-        onOk: submit,
+        onSubmit: async (title) => {
+          try {
+            const updated = await window.api.bookmarks.update(b.id, { title });
+            s.applyUpdatedBookmark(updated);
+            await s.loadBookmarks();
+            message.success(t('bookmark.renamed'));
+          } catch (error) {
+            message.error(String(error instanceof Error ? error.message : error));
+            throw error;
+          }
+        },
       });
     }
     else if (key === 'reenrich') {
