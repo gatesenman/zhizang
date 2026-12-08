@@ -192,3 +192,10 @@ apps/desktop/src/
 - `WebPreview.tsx` 标题与关闭入口独立，阅读/外部打开为直接操作，编辑/引用/归档等从更多菜单访问；标签默认 3 个，可展开，详情头限高并独立滚动，为正文保留空间。修复首次阅读提取时无加载反馈及错误后重试/返回网页时的事件重新绑定。
 - `NoteEditor.tsx` 笔记正文可展开/收起，但始终挂载；保存状态始终保留在笔记标题中。折叠不取消草稿或自动保存；笔记区域不触发全局 Ctrl/Cmd+N/K。
 - 相关源码：`renderer/src/library-presentation.ts`、`App.tsx`、`components/{ListToolbar,BookmarkPanel,WebPreview,NoteEditor}.tsx`、`styles.css`。测试：`test/library-presentation.test.ts`（纯展示策略）、`test/library-components.test.ts`（受控状态的静态组件渲染，非 GUI/E2E）。
+
+### 可调整三栏布局与窗口状态
+
+- 侧栏与列表、列表与预览之间各有一条分隔条（`components/Splitter.tsx`）：拖动或聚焦后按 ←/→ 调整，双击恢复默认宽度。宽度上下限与默认值定义在 `renderer/src/layout.ts`（侧栏 168–380，默认 218；列表 300–900，默认 400），保存在 `localStorage` 的 `zc-sider-w` / `zc-list-w`。`App.tsx` 把宽度写成 `.zc-body` 上的 CSS 变量 `--zc-sider-w` / `--zc-list-w`，`styles.css` 消费；列表宽度始终给预览区留出至少 320px。拖动期间 `body.zc-resizing` 关闭内嵌 webview 的指针事件，避免拖进网页后丢失事件。
+- 侧栏可折叠：次工具栏最左侧按钮或 Ctrl/Cmd+B，状态保存在 `zc-sider-collapsed`。
+- 窗口位置、大小与最大化状态保存在 settings 表的 `window_state`（移动 / 缩放后 400ms 防抖写入，关闭时再写一次，尺寸取还原后的 `getNormalBounds()`）。启动时 `main/window-state.ts` 的 `resolveWindowState()` 对照当前各屏幕工作区校验：标题栏不在任何屏幕内（例如副屏已拔掉）时丢弃位置交给系统摆放，尺寸收敛到最小值与所在屏幕之间。
+- 相关源码：`main/window-state.ts`、`main/index.ts`（`createWindow`）、`renderer/src/layout.ts`、`components/Splitter.tsx`、`App.tsx`、`styles.css`。测试：`test/layout.test.ts`。

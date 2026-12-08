@@ -846,3 +846,17 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
 .zc-batchbar > .ant-space > .ant-space-item { flex: 0 0 auto; }
 .zc-batchbar > .ant-btn:last-child { flex: 0 0 auto; }
 .zc-batchbar > .ant-space::-webkit-scrollbar { height: 3px; }
+
+/* Resizable three-pane workspace: widths come from --zc-sider-w / --zc-list-w set by App. */
+.zc-body > .zc-sider { width: var(--zc-sider-w, 218px); flex: 0 0 var(--zc-sider-w, 218px); border-right: 0; }
+.zc-splitter { position: relative; flex: 0 0 1px; align-self: stretch; background: var(--zc-line); cursor: col-resize; touch-action: none; z-index: 6; }
+.zc-splitter::before { content: ''; position: absolute; inset: 0 -4px; }
+.zc-splitter:hover, .zc-splitter:focus-visible, .zc-resizing .zc-splitter:active { background: var(--zc-accent); box-shadow: 0 0 0 1px var(--zc-accent); outline: none; }
+.zc-resizing { cursor: col-resize; user-select: none; }
+.zc-resizing webview, .zc-resizing iframe { pointer-events: none; }
+.zc-commandbar > .ant-btn-text { margin-left: -8px; }
+.zc-commandbar > .zc-workspace-label { margin-right: auto; }
+@container (min-width: 711px) {
+  .zc-library-workspace.has-preview .zc-list-panel { flex: 0 0 min(var(--zc-list-w, 400px), calc(100% - 320px)); border-right: 0; }
+}
+@container (max-width: 710px) { .zc-library-workspace > .zc-splitter { display: none; } }
