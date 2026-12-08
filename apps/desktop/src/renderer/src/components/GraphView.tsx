@@ -575,7 +575,7 @@ export default function GraphView(): React.ReactElement {
                   <div className="zc-graph-card-copy">
                     <div className="zc-graph-card-title">{hoveredNode.label}</div>
                     <div className="zc-graph-card-domain">{hoveredNode.domain || '—'}</div>
-                    <div className="zc-graph-card-group">{nodeGroup(hoveredNode, colorBy, categoryNames, uncategorized).label}</div>
+                    <div className="zc-graph-card-group">{hoveredNode.categoryId != null ? categoryNames.get(hoveredNode.categoryId) ?? uncategorized : uncategorized}</div>
                   </div>
                 </div>
                 {!!hoveredNode.tags?.length && (

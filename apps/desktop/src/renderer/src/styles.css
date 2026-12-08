@@ -967,7 +967,7 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
 .zc-graph-card-tag { max-width: 100%; overflow: hidden; padding: 1px 6px; border: 1px solid var(--zc-line); border-radius: 10px; background: var(--zc-hover); color: var(--zc-ink); text-overflow: ellipsis; white-space: nowrap; }
 .zc-graph-card-hint { margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--zc-line); color: var(--zc-muted); }
 .zc-graph-legend { position: absolute; z-index: 3; bottom: 12px; left: 12px; display: flex; flex-direction: column; width: 210px; max-width: calc(100% - 24px); max-height: 42%; overflow: auto; padding: 4px; border: 1px solid var(--zc-line); border-radius: 9px; background: var(--zc-surface); box-shadow: var(--zc-shadow); font-size: 12px; }
-.zc-graph-legend-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--zc-ink); font: inherit; text-align: left; cursor: pointer; }
+.zc-graph-legend-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 8px; line-height: 18px; border: 0; border-radius: 6px; background: transparent; color: var(--zc-ink); font: inherit; text-align: left; cursor: pointer; }
 .zc-graph-legend-row:hover, .zc-graph-legend-row.active { background: var(--zc-hover-strong); }
 .zc-graph-legend-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; }
 .zc-graph-legend-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
