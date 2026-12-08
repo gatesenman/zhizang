@@ -31,6 +31,14 @@ export interface GraphDoc {
   tags: string[];
 }
 
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
 // 构造用于嵌入/检索的文本：标题权重更高（重复一次）+ 描述 + 标签 + 摘要 + 域名
 export function docText(d: {
   title: string;
@@ -39,19 +47,13 @@ export function docText(d: {
   contentExcerpt?: string | null;
   tags?: string[];
 }): string {
-  let host = '';
-  try {
-    host = new URL(d.url).hostname.replace(/^www\./, '');
-  } catch {
-    host = '';
-  }
   return [
     d.title,
     d.title,
     d.description,
     (d.tags ?? []).join(' '),
     d.contentExcerpt ?? '',
-    host,
+    hostOf(d.url),
   ]
     .filter(Boolean)
     .join('\n');
@@ -249,6 +251,8 @@ export function buildGraph(opts: GraphOptions): GraphData {
     label: d.title || d.url,
     refId: d.id,
     categoryId: d.categoryId,
+    domain: hostOf(d.url),
+    tags: d.tags,
     favorite: d.favorite,
     val: 1 + (d.favorite ? 2 : 0),
     color: d.categoryId != null ? catColor.get(d.categoryId) : '#94a3b8',
