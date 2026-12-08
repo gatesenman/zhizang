@@ -239,11 +239,31 @@ export function HoverActions({ b }: { b: Bookmark }): React.ReactElement {
   );
 }
 
-export function TagChips({ tags, max = 4 }: { tags: string[]; max?: number }): React.ReactElement {
+export function AutoCategoryBadge({ auto }: { auto: boolean }): React.ReactElement | null {
+  const { t } = useI18n();
+  if (!auto) return null;
+  return <span className="zc-auto-badge">{t('classify.auto')}</span>;
+}
+
+export function TagChips({
+  tags,
+  autoTags = [],
+  max = 4,
+}: {
+  tags: string[];
+  autoTags?: string[];
+  max?: number;
+}): React.ReactElement {
   return (
     <>
       {tags.slice(0, max).map((tag) => (
-        <Tag key={tag} title={tag} color={tagColor(tag)} style={{ margin: 0, fontSize: 11, lineHeight: '18px', padding: '0 6px' }}>
+        <Tag
+          key={tag}
+          title={tag}
+          color={tagColor(tag)}
+          className={autoTags.includes(tag) ? 'zc-auto-tag' : undefined}
+          style={{ margin: 0, fontSize: 11, lineHeight: '18px', padding: '0 6px' }}
+        >
           {tag}
         </Tag>
       ))}

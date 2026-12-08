@@ -19,7 +19,7 @@ import { useI18n } from '../i18n';
 import { applyClickSelection } from '../selection';
 import BookmarkTable from './BookmarkTable';
 import CardCover from './CardCover';
-import { BookmarkContextMenu, Favicon, HoverActions, TagChips, useItemActions } from './BookmarkItemParts';
+import { AutoCategoryBadge, BookmarkContextMenu, Favicon, HoverActions, TagChips, useItemActions } from './BookmarkItemParts';
 
 interface BookmarkPanelProps {
   onAdd?: () => void;
@@ -128,6 +128,7 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
         <div className="zc-grid">
           {bookmarks.map((b) => {
             const picked = selectedIds.includes(b.id);
+            const categoryName = categories.find((category) => category.id === b.categoryId)?.name;
             return (
               <BookmarkContextMenu key={b.id} b={b} categories={categories} isTrash={isTrash} run={run} onPreview={() => { onOpenPreview?.(); void select(b.id); }}>
                 <div
@@ -175,8 +176,14 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
                     >
                       {b.description || ' '}
                     </Typography.Paragraph>
+                    {(categoryName || b.autoCategory) && (
+                      <div className="zc-card-category">
+                        {categoryName && <span className="zc-card-category-name">{categoryName}</span>}
+                        <AutoCategoryBadge auto={b.autoCategory} />
+                      </div>
+                    )}
                     <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
-                      <TagChips tags={b.tags} />
+                      <TagChips tags={b.tags} autoTags={b.autoTags} />
                     </div>
                   </div>
                 </div>
