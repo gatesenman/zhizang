@@ -22,6 +22,8 @@ module.exports = {
     'coverage/',
     '**/*.d.ts',
     'apps/desktop/out/',
+    'apps/desktop/test-results/',
+    'apps/desktop/playwright-report/',
     'apps/extension/dist/',
     'apps/extension/browser-polyfill.js',
     'packages/shared/dist/',
