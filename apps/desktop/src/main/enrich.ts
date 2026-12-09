@@ -444,10 +444,25 @@ function safeParse(s: string): any {
 export class TaskQueue {
   private running = 0;
   private queue: (() => Promise<void>)[] = [];
+  private isPaused = false;
   constructor(private concurrency: number) {}
 
   setConcurrency(n: number): void {
     this.concurrency = Math.max(1, n);
+    this.drain();
+  }
+
+  pause(): void {
+    this.isPaused = true;
+  }
+
+  resume(): void {
+    this.isPaused = false;
+    this.drain();
+  }
+
+  get paused(): boolean {
+    return this.isPaused;
   }
 
   push(task: () => Promise<void>): void {
@@ -460,6 +475,7 @@ export class TaskQueue {
   }
 
   private drain(): void {
+    if (this.isPaused) return;
     while (this.running < this.concurrency && this.queue.length > 0) {
       const task = this.queue.shift()!;
       this.running++;

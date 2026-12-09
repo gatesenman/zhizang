@@ -12,7 +12,7 @@ const REASON_KEYS: Record<string, string> = {
   network: 'linkStatus.reasons.network',
 };
 
-function reasonText(code: string | null | undefined, t: Translate): string {
+export function linkStatusReasonText(code: string | null | undefined, t: Translate): string {
   if (!code) return t('linkStatus.reasons.unknown');
   const httpStatus = /^http_(\d{3})$/.exec(code);
   if (httpStatus) return t('linkStatus.reasons.http', { status: httpStatus[1] });
@@ -24,7 +24,7 @@ export function linkStatusDetail(bookmark: Bookmark, t: Translate): string | nul
   if (bookmark.status === 'dead') {
     return bookmark.httpStatus != null
       ? t('linkStatus.reasons.http', { status: bookmark.httpStatus })
-      : reasonText(bookmark.fetchError, t);
+      : linkStatusReasonText(bookmark.fetchError, t);
   }
   if (bookmark.fetchState === 'failed') {
     const retryState = bookmark.fetchError === 'offline'
@@ -32,7 +32,7 @@ export function linkStatusDetail(bookmark: Bookmark, t: Translate): string | nul
       : bookmark.nextFetchAt != null
         ? t('linkStatus.retryIn', { n: Math.max(1, Math.ceil((bookmark.nextFetchAt - Date.now()) / 60_000)) })
         : t('linkStatus.retryStopped');
-    return `${reasonText(bookmark.fetchError, t)} · ${retryState}`;
+    return `${linkStatusReasonText(bookmark.fetchError, t)} · ${retryState}`;
   }
   return bookmark.finalUrl ?? null;
 }
