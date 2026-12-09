@@ -14,10 +14,11 @@ import {
 } from '@ant-design/icons';
 import type { Bookmark } from '@zhicang/shared';
 import { useStore, PAGE_SIZE } from '../store';
-import { tagColor, domainOf } from '../util';
+import { domainOf } from '../util';
 import { useI18n } from '../i18n';
 import { applyClickSelection } from '../selection';
 import BookmarkTable from './BookmarkTable';
+import CardCover from './CardCover';
 import { BookmarkContextMenu, Favicon, HoverActions, TagChips, useItemActions } from './BookmarkItemParts';
 
 interface BookmarkPanelProps {
@@ -141,13 +142,7 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
                   onClick={(e) => onItemClick(e, b)}
                 >
                   <div className="zc-card-cover">
-                    {b.image ? (
-                      <img src={b.image} alt="" onError={(e) => ((e.target as HTMLImageElement).style.display = 'none')} />
-                    ) : (
-                      <div className="zc-card-cover-ph" style={{ background: `linear-gradient(135deg, ${tagColor(domainOf(b.url))}33, ${tagColor(domainOf(b.url))}11)` }}>
-                        <Favicon b={b} size={32} />
-                      </div>
-                    )}
+                    <CardCover b={b} />
                     <Checkbox
                       aria-label={`${lang === 'zh' ? '选择收藏' : 'Select bookmark'}：${b.title || b.url}`}
                       className="zc-card-check"
