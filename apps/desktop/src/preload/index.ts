@@ -134,11 +134,20 @@ const api = {
     checkUpdate: () => ipcRenderer.invoke('update:check'),
     updateStatus: () => ipcRenderer.invoke('update:status'),
   },
+  platform: process.platform,
+  win: {
+    minimize: (): Promise<void> => ipcRenderer.invoke('window:minimize'),
+    toggleMaximize: (): Promise<boolean> => ipcRenderer.invoke('window:toggleMaximize'),
+    close: (): Promise<void> => ipcRenderer.invoke('window:close'),
+    isMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:isMaximized'),
+    popupMenu: (x: number, y: number): Promise<void> => ipcRenderer.invoke('window:popupMenu', x, y),
+    setChrome: (lang: 'zh' | 'en', dark: boolean): Promise<void> => ipcRenderer.invoke('window:setChrome', lang, dark),
+  },
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
   on: (channel: string, cb: (payload: any) => void) => {
     const listener = (_e: unknown, payload: any) => cb(payload);
     ipcRenderer.on(channel, listener);
-    return () => ipcRenderer.removeListener(channel, listener);
+    return (): void => { ipcRenderer.removeListener(channel, listener); };
   },
 };
 

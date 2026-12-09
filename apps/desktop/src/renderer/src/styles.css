@@ -860,3 +860,16 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
   .zc-library-workspace.has-preview .zc-list-panel { flex: 0 0 min(var(--zc-list-w, 400px), calc(100% - 320px)); border-right: 0; }
 }
 @container (max-width: 710px) { .zc-library-workspace > .zc-splitter { display: none; } }
+
+/* Custom title bar: the header is the drag region; every control inside opts out. */
+.zc-header { flex-basis: 52px; padding: 0 0 0 10px; gap: 14px; user-select: none; }
+.zc-header.is-mac { padding-left: 84px; padding-right: 14px; }
+.zc-header .zc-logo { min-width: 0; font-size: 14px; }
+.zc-header .zc-logo-badge { width: 26px; height: 26px; font-size: 14px; }
+.zc-header .zc-menu-button, .zc-header .ant-input-affix-wrapper *, .zc-header .ant-tag, .zc-wincontrols { -webkit-app-region: no-drag; }
+.zc-wincontrols { display: flex; align-self: stretch; margin-left: 4px; }
+.zc-wincontrols button { width: 46px; border: 0; background: transparent; color: var(--zc-text, inherit); cursor: default; display: grid; place-items: center; box-shadow: none; }
+.zc-wincontrols svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
+.zc-wincontrols button:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.zc-wincontrols button.is-close:hover { background: #e5484d; color: #fff; }
+.zc-wincontrols button:focus-visible { outline: 2px solid var(--zc-accent); outline-offset: -2px; }
