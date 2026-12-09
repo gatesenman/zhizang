@@ -18,6 +18,7 @@ import { App as AntApp } from 'antd';
 import { useStore } from '../store';
 import { tagColor, relativeTime } from '../util';
 import { useI18n, translate, getLang } from '../i18n';
+import { AutoCategoryBadge } from './BookmarkItemParts';
 
 export default function WebPreview({ onClose }: { onClose?: () => void } = {}): React.ReactElement {
   const { t, lang } = useI18n();
@@ -40,6 +41,7 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
   const [readerTheme, setReaderTheme] = useState<'default' | 'warm' | 'dark'>('default');
   const [saving, setSaving] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [autoActionBusy, setAutoActionBusy] = useState(false);
   const [expandedTags, setExpandedTags] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -153,6 +155,28 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
     if (wv?.reload) wv.reload();
   };
 
+  const decideAutoClassification = async (action: 'accept' | 'revert'): Promise<void> => {
+    const id = selected.id;
+    setAutoActionBusy(true);
+    try {
+      await window.api.classify[action]([id]);
+      const updated = await window.api.bookmarks.get(id);
+      if (updated && activeId.current === id) applyUpdatedBookmark(updated);
+      await Promise.all([
+        loadBookmarks(),
+        useStore.getState().refreshSidebarCounts(),
+        useStore.getState().loadTags(),
+      ]);
+      message.success(t(action === 'accept' ? 'classify.previewAccepted' : 'classify.previewReverted'));
+    } catch (error) {
+      message.error(String(error instanceof Error ? error.message : error));
+    } finally {
+      setAutoActionBusy(false);
+    }
+  };
+
+  const selectedCategory = categories.find((category) => category.id === selected.categoryId)?.name;
+
   return (
     <div className="zc-detail-shell">
       <div className="zc-detail-meta">
@@ -188,10 +212,35 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
             {selected.description}
           </Typography.Paragraph>
         )}
+        {(selectedCategory || selected.autoCategory) && (
+          <div className="zc-detail-category">
+            {selectedCategory && <span>{selectedCategory}</span>}
+            <AutoCategoryBadge auto={selected.autoCategory} />
+          </div>
+        )}
+        {(selected.autoCategory || selected.autoTags.length > 0) && (
+          <div className="zc-auto-classify-bar">
+            <span>{t('classify.previewTitle')}</span>
+            <div className="zc-auto-classify-actions">
+              <Button size="small" type="primary" disabled={autoActionBusy} onClick={() => void decideAutoClassification('accept')}>
+                {t('classify.accept')}
+              </Button>
+              <Button size="small" disabled={autoActionBusy} onClick={() => void decideAutoClassification('revert')}>
+                {t('classify.revert')}
+              </Button>
+            </div>
+          </div>
+        )}
         {!selected.deletedAt && <NoteEditor key={selected.id} bookmark={selected} />}
         <div className="zc-detail-tags">
           {(expandedTags ? selected.tags : selected.tags.slice(0, 3)).map((tag) => (
-            <Tag key={tag} title={tag} color={tagColor(tag)} style={{ margin: 0 }}>
+            <Tag
+              key={tag}
+              title={tag}
+              color={tagColor(tag)}
+              className={selected.autoTags.includes(tag) ? 'zc-auto-tag' : undefined}
+              style={{ margin: 0 }}
+            >
               {tag}
             </Tag>
           ))}

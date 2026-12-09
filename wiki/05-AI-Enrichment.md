@@ -10,6 +10,8 @@ sequenceDiagram
   participant M as 主进程 index.ts
   participant E as enrich.ts
   participant DB as SQLite
+  participant G as graph.ts
+  participant C as auto-classify.ts
   participant LLM as 大模型(OpenAI兼容)
 
   R->>M: bookmarks.create(url)
@@ -24,11 +26,25 @@ sequenceDiagram
     LLM-->>E: {description, tags, suggestedCategory}
     E-->>M: 结构化结果
     M->>DB: 更新富化结果, ai_state=done
-  else 无 Key
+  else 未启用或无 Key
     M->>DB: ai_state=skipped（仅保留抓取结果）
+    M->>M: 检查本地整理开关、未删除和 local_classified_at
+    M->>G: categoryVotes(input, id)
+    G-->>M: 手工分类邻居的相似度投票
+    M->>C: classify(input, categories, rules, votes)
+    C-->>M: categoryId / tags
+    M->>DB: 事务写入自动来源并更新 FTS
   end
   M-->>R: emit bookmarks:changed
 ```
+
+### 无 AI Key 的本地自动整理（#20）
+
+AI 未启用或未配置 Key 时，主进程在元数据抓取后以本地规则和 TF-IDF 相似分类为新收藏补充分类与标签；抓取失败时仍可用已有标题、描述和 URL 整理。此路径要求收藏未删除、`local_classify_enabled` 未关闭且 `local_classified_at` 为空。`ai_state` 仍为 `skipped`；已配置 AI 的富化分支不变。
+
+分类规则位于 `main/auto-classify.ts`，不依赖 Electron / 数据库。默认内置技术站点域名与关键词规则，用户规则存入 `settings.local_rules` 并在设置 →「自动整理」编辑。关键词规则和分类名称回退仅匹配标题、描述、URL 路径/查询，不扫描正文摘录；`categoryVotes()` 则继续使用 `graph.ts` 的完整词法文档文本（含正文摘要）。分类优先级为域名规则、关键词、相似分类投票、文本中的分类名称。投票排除自动分类邻居，专用索引缓存最多 30 秒，避免批量导入期间反复拟合。
+
+自动写入仅填充空分类并只插入缺失标签；已有手动分类和标签不会被覆盖。SQLite 通过 `auto_category`、`local_classified_at`、`bookmark_tags.source` 保留本地来源；用户可从预览或批量菜单接受结果，或撤回自动分类与自动标签。显式 `classify.run(ids?)` 可重跑指定收藏，不受 `local_classified_at` 限制，但仍不会改写非空分类。
 
 ### enrich.ts 导出函数
 
@@ -87,7 +103,7 @@ export const netFetch: typeof fetch = (input, init) => net.fetch(input, init) as
 
 - **出厂默认 LLM = DeepSeek**：主进程 `index.ts` 的 `DEFAULT_LLM` 为 `{ provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' }`，用户未配置时即采用该预设（仍需自填 `apiKey` 才会启用富化）。
 - `concurrency` 控制富化队列并发，避免大数据量阻塞。
-- `enabled=false` 或无 `apiKey` 时，富化降级为「仅抓取 meta」，AI 面板降级为本地关键词检索。
+- `enabled=false` 或无 `apiKey` 时，AI 富化降级为「仅抓取 meta」，并可继续触发本地自动整理；AI 面板降级为本地关键词检索。
 
 ## AI 面板（自然语言检索）
 
@@ -99,7 +115,9 @@ export const netFetch: typeof fetch = (input, init) => net.fetch(input, init) as
 ## 相关源码
 
 - `apps/desktop/src/main/enrich.ts`
+- `apps/desktop/src/main/{auto-classify,graph,db,index}.ts`
 - `apps/desktop/src/renderer/src/components/AIPanel.tsx` / `SettingsView.tsx`
+- `apps/desktop/test/auto-classify.test.ts` / `library.test.ts`
 - `packages/shared/src/types.ts`（`LlmConfig` / `LLM_PRESETS` / `AiEnrichResult`）
 
 
