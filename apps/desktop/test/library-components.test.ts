@@ -15,9 +15,11 @@ storeModule.useStore = Object.assign((selector: any) => selector(state), { getSt
 const { I18nProvider, translate } = require('../src/renderer/src/i18n');
 const ListToolbar = require('../src/renderer/src/components/ListToolbar').default;
 const BookmarkPanel = require('../src/renderer/src/components/BookmarkPanel').default;
+const StatusBar = require('../src/renderer/src/components/StatusBar').default;
+const { ActivityPanelContent } = require('../src/renderer/src/components/ActivityPanel');
 const { LinkStatusBadge, linkStatusDetail } = require('../src/renderer/src/components/LinkStatusBadge');
-function render(component: any): string {
-  return renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(AntApp, null, React.createElement(component))));
+function render(component: any, props: Record<string, unknown> = {}): string {
+  return renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(AntApp, null, React.createElement(component, props))));
 }
 
 test('需要处理列表显示批量处置操作', () => {
@@ -47,6 +49,67 @@ test('预览详情文字展示失败原因、重试状态和跳转地址', () =>
   assert.match(failure ?? '', /无法解析域名 · 将在 2 分钟后自动重试/);
   assert.equal(linkStatusDetail({ status: 'dead', httpStatus: 404 }, t), 'HTTP 404');
   assert.equal(linkStatusDetail({ status: 'active', fetchState: 'ok', finalUrl: 'https://example.test/new' }, t), 'https://example.test/new');
+});
+test('状态栏显示富化进度、暂停状态、探活进度、同步原因和问题数', () => {
+  const empty = {
+    enrich: { pending: 2, total: 5, paused: false },
+    links: { running: true, checked: 3, total: 12, dead: 1 },
+    sync: { running: false, lastAt: null, lastError: 'trial license is required' },
+    recent: [{ id: 1, key: 'sync', kind: 'sync', level: 'error', message: 'trial license is required', at: Date.now(), retryable: true }],
+  };
+  state = { ...initial, activity: empty };
+  let html = render(StatusBar);
+  assert.match(html, /富化 3\/5/);
+  assert.match(html, /探活 3\/12/);
+  assert.match(html, /同步失败 · trial license is required/);
+  assert.match(html, /1 个问题/);
+
+  state = {
+    ...initial,
+    activity: {
+      ...empty,
+      enrich: { pending: 7, total: 10, paused: true },
+      links: { running: false, checked: 0, total: 0, dead: 0 },
+      sync: { running: false, lastAt: null, lastError: '' },
+      recent: [],
+    },
+  };
+  html = render(StatusBar);
+  assert.match(html, /富化已暂停 · 剩余 7/);
+  assert.match(html, /继续/);
+  assert.doesNotMatch(html, /探活 0\/0/);
+});
+test('后台活动面板显示抓取原因并在队列空闲时隐藏进度与暂停操作', () => {
+  const activity = {
+    enrich: { pending: 0, total: 0, paused: false },
+    links: { running: false, checked: 0, total: 0, dead: 0 },
+    sync: { running: false, lastAt: null, lastError: '' },
+    recent: [{
+      id: 1,
+      key: 'fetch:1',
+      kind: 'fetch',
+      level: 'error',
+      message: 'Fetch failed (refused)',
+      code: 'refused',
+      at: Date.now(),
+      bookmarkId: 1,
+      retryable: true,
+    }],
+  };
+  state = { ...initial, activity };
+  const html = render(ActivityPanelContent, {
+    activity,
+    syncing: false,
+    onSetPaused: () => undefined,
+    onStartLinks: () => undefined,
+    onSync: () => undefined,
+    onRetry: () => undefined,
+    onReveal: () => undefined,
+  });
+  assert.match(html, /队列空闲/);
+  assert.match(html, /连接被拒绝/);
+  assert.doesNotMatch(html, /富化 0\/0|Fetch failed \(refused\)|抓取失败（refused）|>暂停</);
+  assert.doesNotMatch(html, /ant-progress/);
 });
 test('内容头只有一个标题，计数合并，无条件不显示重复扩大范围或新增', () => {
   state = { ...initial, nav: { type: 'favorite' } };

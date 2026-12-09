@@ -10,6 +10,7 @@ import type {
   SmartFolder,
   Tag,
 } from '@zhicang/shared';
+import type { ActivitySnapshot } from './activity-types';
 import { nextThemeMode, readThemeMode, resolveDark, type ThemeMode } from './theme';
 
 export const CHUNK = 200;
@@ -77,6 +78,7 @@ interface State {
   selectedIds: number[];
   selectionAnchor: number | null;
   aiStatus: AiStatus;
+  activity: ActivitySnapshot;
   license: LicenseStatus;
   loading: boolean;
   loadingMore: boolean;
@@ -119,6 +121,7 @@ interface State {
   refreshLicense: () => Promise<void>;
   applyUpdatedBookmark: (b: Bookmark) => void;
   setAiStatus: (s: AiStatus) => void;
+  setActivity: (activity: ActivitySnapshot) => void;
 
   // 选择
   toggleSelect: (id: number) => void;
@@ -219,6 +222,12 @@ export const useStore = create<State>((set, get) => ({
   selectedIds: [],
   selectionAnchor: null,
   aiStatus: { counts: {}, pending: 0 },
+  activity: {
+    enrich: { pending: 0, total: 0, paused: false },
+    links: { running: false, checked: 0, total: 0, dead: 0 },
+    sync: { running: false, lastAt: null, lastError: '' },
+    recent: [],
+  },
   license: { activated: false },
   loading: false,
   loadingMore: false,
@@ -236,8 +245,12 @@ export const useStore = create<State>((set, get) => ({
       get().refreshLicense(),
     ]);
     await get().loadBookmarks();
-    const [s, lastSyncAt] = await Promise.all([window.api.ai.status(), window.api.sync.lastAt()]);
-    set({ aiStatus: s, lastSyncAt });
+    const [s, lastSyncAt, activity] = await Promise.all([
+      window.api.ai.status(),
+      window.api.sync.lastAt(),
+      window.api.activity.get(),
+    ]);
+    set({ aiStatus: s, lastSyncAt, activity });
   },
 
   loadCategories: async () => {
@@ -558,6 +571,7 @@ export const useStore = create<State>((set, get) => ({
   },
 
   setAiStatus: (s) => set({ aiStatus: s }),
+  setActivity: (activity) => set({ activity }),
 
   toggleSelect: (id) => {
     ++selectAllRequest;
@@ -673,11 +687,22 @@ export const useStore = create<State>((set, get) => ({
     if (get().syncing) return null;
     set({ syncing: true });
     try {
-      const r = await window.api.sync.run();
+      const result = await window.api.sync.run();
+      if (
+        !result
+        || !result.ok
+        || !Number.isFinite(result.pushed)
+        || !Number.isFinite(result.pulled)
+        || !Number.isFinite(result.serverTime)
+      ) {
+        const responseError = result && !result.ok ? result.error : '';
+        const error = responseError || (await window.api.sync.status()).lastError;
+        throw new Error(error || 'Sync failed');
+      }
       const lastSyncAt = await window.api.sync.lastAt();
       set({ lastSyncAt });
       await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
-      return { pushed: r.pushed, pulled: r.pulled };
+      return { pushed: result.pushed, pulled: result.pulled };
     } finally {
       set({ syncing: false });
     }

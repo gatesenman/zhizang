@@ -89,7 +89,7 @@ sequenceDiagram
 - **两个时钟分开用**：`updatedAtMs` 是客户端修改时间，只用于 last-write-wins 比较；`syncedAtMs` 是服务端收到该版本的时间，作为拉取游标。这样另一台设备稍后才推送的离线修改（`updatedAt` 很早）也会被下发，不会被游标跳过。`SyncService.onModuleInit` 把升级前的记录回填为 `syncedAtMs = updatedAtMs`，旧客户端游标继续有效。
 - **批量写入**：`SyncService.sync` 每 500 条用一次 `In(urlHash)` 读取已有版本，再一次 `upsert`，不再逐条 `findOne` + `save`；同一批内重复的 `urlHash` 只留最新一条。
 - **请求 / 响应约定**：`POST /sync` 请求体 `{ since, items }`，单次最多 2000 条（超出返回 400，条目缺 `urlHash` / `updatedAt` 也返回 400）；响应 `{ items, serverTime, hasMore, nextSince }`，每页约 2000 条，`hasMore=true` 时客户端以 `nextSince` 续拉（同一毫秒的记录不拆页）。JSON 请求体上限由 `JSON_BODY_LIMIT` 控制（默认 `8mb`，Express 默认的 100KB 装不下一批同步数据）。
-- **桌面端 `runSync`**：按 500 条 / 约 1MB 分批推送，每批成功即推进本机推送游标 `sync_push_cursor`（本机时钟），中断后续传；随后按页拉取并逐页保存 `last_sync_at`（服务端时钟）。首页拉取回看 10 秒覆盖并发提交窗口，重复数据由 LWW 丢弃。手动与定时同步同时触发时复用同一次执行。
+- **桌面端 `runSync`**：按 500 条 / 约 1MB 分批推送，每批成功即推进本机推送游标 `sync_push_cursor`（本机时钟），中断后续传；随后按页拉取并逐页保存 `last_sync_at`（服务端时钟）。首页拉取回看 10 秒覆盖并发提交窗口，重复数据由 LWW 丢弃。手动与定时同步同时触发时复用同一次执行；`getSyncState()` 暴露运行中、最近成功时间和持久化错误，`onSyncStateChange()` 在开始/结束时通知活动状态。失败原因一直保留在 `sync_last_error`，下一次成功后才清空；IPC `sync:run` 将失败封装为 `{ ok: false, error }`，由渲染层展示真实错误原因。
 - **升级注意**：`sync_items` 新增列 `syncedAtMs`（bigint，默认 0）与索引 `(email, syncedAtMs)`。默认 `DB_SYNC` 开启时由 TypeORM 自动加列；若生产设置了 `DB_SYNC=false`，需先手工执行 `ALTER TABLE sync_items ADD COLUMN "syncedAtMs" bigint NOT NULL DEFAULT 0` 并建索引，再启动新版本。
 - 验证：`pnpm test:backend:e2e` 覆盖大批量推送、超限拒绝、分页拉取、离线旧时间戳下发；设置 `ZHICANG_SMOKE_DATABASE_URL` 可对一次性 PostgreSQL 跑同一套流程。
 - 定时自动同步：设置页可开启「自动云同步」并设间隔（分钟，最小 5，默认 30）。配置存桌面端 `settings` 表，启动时 `initAutoSync()` 起定时器；未激活 / 网络异常静默跳过。详见 [wiki/03](./03-Desktop-App.md#定时自动云同步)。

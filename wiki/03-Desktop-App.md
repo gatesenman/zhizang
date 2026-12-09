@@ -40,7 +40,8 @@ apps/desktop/src/
 | `snapshot` | `save / get / archive`（离线正文存档） |
 | `smart` | `list / create / remove`（智能文件夹） |
 | `stats` | `overview`（统计热力图） |
-| `sync` | `run / lastAt`（手动云同步）、`getConfig / setConfig`（自动同步开关与间隔） |
+| `sync` | `run / lastAt`（手动云同步；`run` 返回成功或错误结果）、`getConfig / setConfig`（自动同步开关与间隔） |
+| `activity` | `get / setEnrichPaused / retry / clear`（后台活动快照、富化队列暂停与重试） |
 | `capture` | `getConfig / setShortcut / setCloseToTray`（全局快速收藏与关闭到托盘） |
 | `ai` | `status / ask`（AI 面板检索/问答） |
 | `graph` | `getConfig / setConfig`（嵌入配置）、`status`（向量统计+模式）、`data(opts)`（构建并返回图谱）、`docsForEmbedding`（取待嵌入文本，供渲染层本地模型用）、`storeVectors(items, model)` / `clearVectors`（向量增删）、`buildApi`（主进程用 API 批量算向量，带 `graph:progress` 事件）、`search(q, k)`（lexical/api 检索）、`searchByVector(vec, k)`（local 模式：渲染层算好查询向量后稠密检索） |
@@ -145,6 +146,16 @@ apps/desktop/src/
 `store.ts` 使用 zustand 维护：当前导航（`nav`）、查询条件、视图模式（list/card）、多选集合、分类/标签缓存及分块加载状态。组件读取派生状态、调用 `window.api` 后刷新。
 
 主进程事件刷新合并：`App.tsx` 收到 `bookmark:updated` 时先用 `applyUpdatedBookmark` 即时更新当前行，再与 `bookmarks:changed` 共用一个 250ms 的合并定时器重查列表 / 分类 / 标签。批量富化、探活、导入期间连续到达的事件只触发一轮查询。主进程侧 `links:progress` 最多每 200ms 推送一次（最后一条必发），批量探活经 `listLinkTargets()` 只读取 `id / url`。
+
+### 后台活动与状态栏（#24）
+
+28px 状态栏显示富化队列进度与暂停/继续、正在运行的链接探活进度、同步状态，以及最近错误数量；点击状态段打开右侧「后台活动」面板。面板可控制富化队列、开始探活、立即同步，并列出最近 50 条活动及可重试项。链接或收藏标题可定位回列表。
+
+主进程 `ActivityLog` 按键去重并保留最多 50 条；`activity:status` 携带完整快照，广播最多每秒 4 次并带尾沿更新。`activity:get / setEnrichPaused / retry / clear` 提供快照、队列暂停/继续、按活动重试与清空记录。暂停只阻止新富化任务开始，已运行任务继续完成，重启后队列恢复运行。同步错误沿用本地持久化 `sync_last_error`，在之后一次成功同步时清除；状态栏和面板会持续展示错误原因。
+
+启动时若 `sync_last_error` 非空，会用它初始化同步错误活动。抓取活动携带原因码，面板按 `linkStatus.reasons.*` 转为本地化文本；富化队列空闲时面板不显示空进度条或暂停按钮。`sync:run` 将异常封装为 `{ ok: false, error }`，store 会把失败原因传给手动同步入口的错误提示。`bookmarks:purge` 与 `bookmarks:emptyTrash` 删除完成后广播 `bookmarks:changed`，刷新当前列表与侧栏计数。
+
+来源：`main/activity.ts`、`main/index.ts`、`main/sync.ts`、`preload/index.ts`、`renderer/src/{store.ts,components/StatusBar.tsx,components/ActivityPanel.tsx,components/LinkStatusBadge.tsx,components/CommandPalette.tsx}`。
 
 > 注意（历史教训）：右键菜单项构造必须是**纯函数**（`contextMenuItems(b, categories, isTrash)`），不能在列表 `.map()` 内调用 React hook，否则收藏数量变化会触发「Rendered more hooks」崩溃。详见 [wiki/10](./10-Build-And-Release.md) 的踩坑记录。
 

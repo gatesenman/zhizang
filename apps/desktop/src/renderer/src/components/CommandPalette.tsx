@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Modal, Input } from 'antd';
+import { Modal, Input, App as AntApp } from 'antd';
 import {
   SearchOutlined,
   PlusOutlined,
@@ -41,6 +41,7 @@ export default function CommandPalette({
   onStats: () => void;
   onGraph: () => void;
 }): React.ReactElement {
+  const { message } = AntApp.useApp();
   const { t } = useI18n();
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
@@ -75,12 +76,19 @@ export default function CommandPalette({
       { key: 'list', icon: <AppstoreOutlined />, label: t('cmd.toList'), run: () => setView('list') },
       { key: 'dark', icon: <BulbOutlined />, label: t('cmd.toggleTheme'), run: toggleDark },
       { key: 'theme-system', icon: <BulbOutlined />, label: t('cmd.themeSystem'), run: () => setThemeMode('system') },
-      { key: 'sync', icon: <SyncOutlined />, label: t('cmd.syncNow'), run: () => void runSync() },
+      {
+        key: 'sync',
+        icon: <SyncOutlined />,
+        label: t('cmd.syncNow'),
+        run: () => {
+          void runSync().catch((error) => message.error(String((error as Error)?.message ?? error)));
+        },
+      },
       { key: 'graph', icon: <DeploymentUnitOutlined />, label: t('cmd.openGraph'), run: onGraph },
       { key: 'stats', icon: <BarChartOutlined />, label: t('cmd.openStats'), run: onStats },
       { key: 'settings', icon: <SettingOutlined />, label: t('cmd.openSettings'), run: onSettings },
     ],
-    [onAdd, onSettings, onStats, onGraph, setNav, setView, toggleDark, setThemeMode, runSync, t],
+    [onAdd, onSettings, onStats, onGraph, setNav, setView, toggleDark, setThemeMode, runSync, message, t],
   );
 
   const isSearch = q.trim().length > 0;
