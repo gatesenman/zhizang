@@ -46,12 +46,21 @@ AI 未启用或未配置 Key 时，主进程在元数据抓取后以本地规则
 
 自动写入仅填充空分类并只插入缺失标签；已有手动分类和标签不会被覆盖。SQLite 通过 `auto_category`、`local_classified_at`、`bookmark_tags.source` 保留本地来源；用户可从预览或批量菜单接受结果，或撤回自动分类与自动标签。显式 `classify.run(ids?)` 可重跑指定收藏，不受 `local_classified_at` 限制，但仍不会改写非空分类。
 
+### 抓取失败、失效链接与自动重试（#23）
+
+抓取状态与 AI 富化状态分开记录：HTTP 非成功响应由 `HttpStatusError` 标记；网络错误按离线、DNS、超时、拒绝连接、TLS 和一般网络错误归类。抓取失败会持久化到本地 `fetch_state/fetch_error`，按 1 分钟、5 分钟、30 分钟、2 小时、12 小时退避，最多重试 5 次（含初次共 6 次尝试）；离线失败不计次数，联网恢复后重新排队。404/410 同时标记为失效链接。
+
+抓取失败仍会按现有配置设置 `ai_state` 并允许无 AI 的本地自动整理，但不会发送 AI 富化失败提示；只有 AI 阶段错误仍使用原有提示。成功抓取会记录状态、HTTP 状态及有意义的最终跳转地址。`checkLink()` 返回 `{ status, finalUrl, error? }`，`findArchiveSnapshot(url)` 查询 Wayback 可用存档，UI 可在「需要处理」中批量重试或替换 URL。
+
+`fetchSiteMeta()` 返回解析后的元数据、HTTP `status` 与 `finalUrl`，并在响应非成功时抛出 `HttpStatusError`；相对元数据 URL 以最终跳转地址为基准。真实 Electron 检查发现 `net.fetch` 的 `Response.url` 未反映跳转目标，且 `redirect: 'manual'` 会取消请求；因此页面抓取和链接检查改用 Electron `net.request`，在 `redirect` 事件中显式跟随并记录最终地址。
+
 ### enrich.ts 导出函数
 
 | 函数 | 作用 |
 | --- | --- |
-| `fetchSiteMeta(url)` | 抓取页面，用 cheerio 解析标题 / 描述 / favicon / og:image / 正文摘要 |
-| `checkLink(url)` | 链接探活，返回 HTTP 状态码（用于失效检测）；HEAD 不被支持回退 GET 时拿到状态码即取消响应体 |
+| `fetchSiteMeta(url)` | 使用 Electron `net.request` 跟随重定向后抓取页面，用 cheerio 解析标题 / 描述 / favicon / og:image / 正文摘要，并返回 HTTP 状态与最终 URL；非成功状态抛 `HttpStatusError` |
+| `checkLink(url)` | 使用 Electron `net.request` 跟随重定向并返回 `{ status, finalUrl, error? }`；HEAD 不被支持回退 GET 时拿到状态码即取消响应体 |
+| `findArchiveSnapshot(url)` | 查询 Wayback 可用存档并返回 HTTPS 地址；失败时返回 `null` |
 | `fetchReadable(url)` | 抓取可读正文（阅读模式） |
 | `fetchArchive(url, ...)` | 完整静态化存档：内联样式与图片为 data URI，断网可读 |
 | `readTextCapped(res, maxBytes)` | 流式读取响应体，最多 5MB 即停止并取消连接；`fetchSiteMeta` / `fetchReadable` 用它替代 `res.text()`，防止超大页面占满主进程内存 |

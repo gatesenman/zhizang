@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio/slim';
+import { net } from 'electron';
 import type { AiEnrichResult, Bookmark, LlmConfig } from '@zhicang/shared';
 import { validateLlmConfig } from './service-url';
 import { netFetch } from './net-fetch';
@@ -9,6 +10,15 @@ export interface SiteMeta {
   favicon: string;
   image: string;
   excerpt: string;
+  finalUrl: string;
+  status: number;
+}
+
+export class HttpStatusError extends Error {
+  constructor(public readonly status: number) {
+    super(`HTTP ${status}`);
+    this.name = 'HttpStatusError';
+  }
 }
 
 const UA =
@@ -17,6 +27,95 @@ const UA =
 // 抓取页面只为解析元信息/正文：限制读取量，避免超大页面或误指向的大文件把主进程内存撑爆。
 const MAX_PAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 1_500_000;
+
+async function requestFollowingRedirects(
+  initialUrl: string,
+  init: RequestInit,
+  maxBodyBytes = MAX_PAGE_BYTES,
+): Promise<{ response: Response; finalUrl: string }> {
+  return new Promise((resolve, reject) => {
+    const request = net.request({ url: initialUrl, method: init.method ?? 'GET' });
+    const signal = init.signal;
+    const headers = new Headers(init.headers);
+    let finalUrl = initialUrl;
+    let redirects = 0;
+    let settled = false;
+    const cleanup = (): void => signal?.removeEventListener('abort', onAbort);
+    const fail = (error: unknown): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    const onAbort = (): void => {
+      const reason = signal?.reason ?? new DOMException('The operation was aborted', 'AbortError');
+      fail(reason);
+      request.abort();
+    };
+    const finish = (status: number, statusText: string, responseHeaders: Headers, body: Buffer | null): void => {
+      if (settled) return;
+      try {
+        const response = new Response(body, { status, statusText, headers: responseHeaders });
+        settled = true;
+        cleanup();
+        resolve({ response, finalUrl });
+      } catch (error) {
+        fail(error);
+      }
+    };
+
+    if (signal?.aborted) {
+      fail(signal.reason ?? new DOMException('The operation was aborted', 'AbortError'));
+      request.abort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+    headers.forEach((value, name) => request.setHeader(name, value));
+    request.on('redirect', (_statusCode, _method, redirectUrl) => {
+      try {
+        if (++redirects > 10) {
+          fail(new Error(`Too many redirects while fetching ${initialUrl}`));
+          request.abort();
+          return;
+        }
+        finalUrl = new URL(redirectUrl, finalUrl).toString();
+        request.followRedirect();
+      } catch (error) {
+        fail(error);
+        request.abort();
+      }
+    });
+    request.on('response', (incoming) => {
+      const status = incoming.statusCode ?? 200;
+      const bodyless = status === 204 || status === 205 || status === 304;
+      incoming.on('error', fail);
+      incoming.on('aborted', () => fail(new Error('Response aborted')));
+      if (bodyless || maxBodyBytes <= 0 || status < 200 || status >= 300) {
+        finish(status, incoming.statusMessage, new Headers(), null);
+        if (!bodyless) request.abort();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let bodyBytes = 0;
+      incoming.on('data', (chunk: Buffer) => {
+        if (settled) return;
+        const remaining = maxBodyBytes - bodyBytes;
+        if (chunk.byteLength >= remaining) {
+          chunks.push(chunk.subarray(0, remaining));
+          bodyBytes += remaining;
+          finish(status, incoming.statusMessage, new Headers(), Buffer.concat(chunks, bodyBytes));
+          request.abort();
+          return;
+        }
+        chunks.push(chunk);
+        bodyBytes += chunk.byteLength;
+      });
+      incoming.once('end', () => finish(status, incoming.statusMessage, new Headers(), Buffer.concat(chunks, bodyBytes)));
+    });
+    request.on('error', fail);
+    request.end();
+  });
+}
 
 export async function readTextCapped(res: Response, maxBytes = MAX_PAGE_BYTES): Promise<string> {
   const reader = res.body?.getReader();
@@ -43,14 +142,14 @@ export async function fetchSiteMeta(rawUrl: string): Promise<SiteMeta> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
-    const res = await netFetch(rawUrl, {
+    const { response: res, finalUrl } = await requestFollowingRedirects(rawUrl, {
       headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml' },
       signal: controller.signal,
-      redirect: 'follow',
-    });
+    }, MAX_PAGE_BYTES);
+    if (!res.ok) throw new HttpStatusError(res.status);
     const html = await readTextCapped(res);
     const $ = cheerio.load(html);
-    const origin = new URL(rawUrl).origin;
+    const origin = new URL(finalUrl).origin;
 
     const title =
       $('meta[property="og:title"]').attr('content') ||
@@ -77,25 +176,66 @@ export async function fetchSiteMeta(rawUrl: string): Promise<SiteMeta> {
       favicon,
       image,
       excerpt,
+      finalUrl,
+      status: res.status,
     };
   } finally {
     clearTimeout(timeout);
   }
 }
 
-// 探活：返回 HTTP 状态码（失败返回 null）
-export async function checkLink(url: string): Promise<number | null> {
+export async function checkLink(url: string): Promise<{
+  status: number | null;
+  finalUrl: string | null;
+  error?: unknown;
+}> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12000);
   try {
-    let res = await netFetch(url, { method: 'HEAD', headers: { 'User-Agent': UA }, signal: controller.signal, redirect: 'follow' });
+    let { response: res, finalUrl } = await requestFollowingRedirects(url, {
+      method: 'HEAD',
+      headers: { 'User-Agent': UA },
+      signal: controller.signal,
+    }, 0);
     // 部分站点不支持 HEAD，回退 GET
     if (res.status === 405 || res.status === 501) {
-      res = await netFetch(url, { method: 'GET', headers: { 'User-Agent': UA }, signal: controller.signal, redirect: 'follow' });
+      ({ response: res, finalUrl } = await requestFollowingRedirects(finalUrl, {
+        method: 'GET',
+        headers: { 'User-Agent': UA },
+        signal: controller.signal,
+      }, 0));
       // 只要状态码：立即放弃响应体，不把整页下载完。
       void res.body?.cancel().catch(() => undefined);
     }
-    return res.status;
+    return { status: res.status, finalUrl };
+  } catch (error) {
+    return { status: null, finalUrl: null, error };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function findArchiveSnapshot(url: string): Promise<string | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const endpoint = new URL('https://archive.org/wayback/available');
+    endpoint.searchParams.set('url', url);
+    const res = await netFetch(endpoint.toString(), {
+      headers: { Accept: 'application/json', 'User-Agent': UA },
+      signal: controller.signal,
+      redirect: 'follow',
+    });
+    if (!res.ok) return null;
+    const data = await res.json() as {
+      archived_snapshots?: { closest?: { available?: boolean; url?: string } };
+    };
+    const snapshotUrl = data.archived_snapshots?.closest;
+    if (!snapshotUrl?.available || !snapshotUrl.url) return null;
+    const parsed = new URL(snapshotUrl.url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    parsed.protocol = 'https:';
+    return parsed.toString();
   } catch {
     return null;
   } finally {

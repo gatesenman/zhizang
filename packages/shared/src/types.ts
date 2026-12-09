@@ -26,6 +26,8 @@ export interface Bookmark {
   id: number;
   url: string;
   urlHash: string;
+  originalUrl?: string | null;
+  finalUrl?: string | null;
   title: string;
   description: string;
   favicon?: string | null;
@@ -33,6 +35,10 @@ export interface Bookmark {
   categoryId: number | null;
   contentExcerpt?: string | null;
   status: BookmarkStatus;
+  fetchState: 'ok' | 'failed';
+  fetchError?: string | null;
+  fetchAttempts: number;
+  nextFetchAt?: number | null;
   aiState: AiState;
   tags: string[];
   autoCategory: boolean;
@@ -71,6 +77,7 @@ export interface BookmarkQuery {
   tags?: string[];
   domain?: string;
   status?: BookmarkStatus;
+  needsAttention?: boolean;
   favorite?: boolean;
   readState?: ReadState;
   pinned?: boolean;

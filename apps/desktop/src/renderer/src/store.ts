@@ -47,6 +47,7 @@ export type NavKey =
   | { type: 'inbox' }
   | { type: 'favorite' }
   | { type: 'unread' }
+  | { type: 'attention' }
   | { type: 'trash' }
   | { type: 'category'; id: number }
   | { type: 'smart'; id: number };
@@ -62,6 +63,7 @@ interface State {
   bookmarks: Bookmark[];
   total: number;
   trashCnt: number;
+  attentionCnt: number;
   query: BookmarkQuery;
   nav: NavKey;
   view: 'list' | 'card';
@@ -90,6 +92,7 @@ interface State {
   loadTags: () => Promise<void>;
   loadSmartFolders: () => Promise<void>;
   loadTrashCount: () => Promise<void>;
+  loadAttentionCount: () => Promise<void>;
   loadBookmarks: (minCount?: number) => Promise<void>;
   loadMore: () => Promise<void>;
   rememberListScroll: (position: Pick<ListScrollMemory, 'anchorIndex' | 'offset'>) => void;
@@ -180,6 +183,9 @@ function navToQuery(nav: NavKey, base: BookmarkQuery): BookmarkQuery {
     case 'unread':
       q.readState = 'unread';
       break;
+    case 'attention':
+      q.needsAttention = true;
+      break;
     case 'trash':
       q.trashed = true;
       break;
@@ -199,6 +205,7 @@ export const useStore = create<State>((set, get) => ({
   bookmarks: [],
   total: 0,
   trashCnt: 0,
+  attentionCnt: 0,
   query: { sort: 'created_desc' },
   nav: { type: 'all' },
   view: localStorage.getItem('zc-view') === 'list' ? 'list' : 'card',
@@ -224,10 +231,8 @@ export const useStore = create<State>((set, get) => ({
 
   init: async () => {
     await Promise.all([
-      get().loadCategories(),
-      get().loadTags(),
+      get().refreshSidebarCounts(),
       get().loadSmartFolders(),
-      get().loadTrashCount(),
       get().refreshLicense(),
     ]);
     await get().loadBookmarks();
@@ -248,6 +253,7 @@ export const useStore = create<State>((set, get) => ({
   },
   loadSmartFolders: async () => set({ smartFolders: await window.api.smart.list() }),
   loadTrashCount: async () => set({ trashCnt: await window.api.bookmarks.trashCount() }),
+  loadAttentionCount: async () => set({ attentionCnt: await window.api.bookmarks.attentionCount() }),
 
   loadBookmarks: async (minCount) => {
     const request = ++listRequest;
@@ -655,7 +661,12 @@ export const useStore = create<State>((set, get) => ({
   },
 
   refreshSidebarCounts: async () => {
-    await Promise.all([get().loadCategories(), get().loadTags(), get().loadTrashCount()]);
+    await Promise.all([
+      get().loadCategories(),
+      get().loadTags(),
+      get().loadTrashCount(),
+      get().loadAttentionCount(),
+    ]);
   },
 
   runSync: async () => {

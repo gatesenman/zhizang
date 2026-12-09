@@ -1,10 +1,9 @@
 import React from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Checkbox, Tooltip, Typography } from 'antd';
+import { Checkbox, Typography } from 'antd';
 import {
   StarFilled,
   PushpinFilled,
-  WarningFilled,
 } from '@ant-design/icons';
 import type { Bookmark, BookmarkSort } from '@zhicang/shared';
 import { CHUNK, useStore } from '../store';
@@ -22,6 +21,7 @@ import {
   type PaneSpec,
 } from '../layout';
 import { AutoCategoryBadge, BookmarkContextMenu, Favicon, HoverActions, TagChips, useItemActions } from './BookmarkItemParts';
+import { LinkStatusBadge } from './LinkStatusBadge';
 
 interface BookmarkTableProps {
   scrollRef: React.RefObject<HTMLDivElement>;
@@ -81,7 +81,7 @@ const BookmarkTableRow = React.memo(function BookmarkTableRow({
   offset,
 }: RowProps): React.ReactElement {
   const run = useItemActions();
-  const { t, lang } = useI18n();
+  const { lang } = useI18n();
   const fullDate = b.createdAt ? new Date(b.createdAt).toLocaleString(lang === 'zh' ? 'zh-CN' : 'en-US') : '';
   return (
     <BookmarkContextMenu b={b} categories={categories} isTrash={isTrash} run={run} onPreview={() => onPreview(b)}>
@@ -125,11 +125,7 @@ const BookmarkTableRow = React.memo(function BookmarkTableRow({
             {b.title || b.url}
           </Typography.Text>
           {b.readState === 'unread' && <span className="zc-unread-dot" />}
-          {b.status === 'dead' && (
-            <Tooltip title={t('bookmark.linkDead', { status: b.httpStatus ?? '' })}>
-              <WarningFilled className="zc-table-dead" />
-            </Tooltip>
-          )}
+          <LinkStatusBadge bookmark={b} />
           <HoverActions b={b} />
         </div>
         <div className="zc-table-cell zc-table-domain zc-table-ellipsis" role="cell" title={domainOf(b.url)}>

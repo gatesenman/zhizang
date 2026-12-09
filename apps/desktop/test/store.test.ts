@@ -53,6 +53,7 @@ test('撤销成功后刷新收藏与侧栏、清除选择，并关闭当前撤�
         return { items: [{ id: 1 }, { id: 2 }], total: 2 };
       },
       trashCount: async () => 0,
+      attentionCount: async () => 0,
     },
     categories: { list: async () => [], counts: async () => ({}) },
     tags: { list: async () => [], counts: async () => ({}) },
@@ -89,6 +90,21 @@ test('智能目录关键词规则不被空白搜索覆盖', async () => {
   useStore.setState({ nav: { type: 'smart', id: 1 }, smartFolders: [{ id: 1, rule: { keyword: '设计' } }], query: { keyword: '' } });
   await useStore.getState().loadBookmarks();
   assert.equal(actual.keyword, '设计');
+});
+test('需要处理导航始终附带 needsAttention 查询条件', async () => {
+  let actual: any;
+  window.api = {
+    bookmarks: {
+      query: async (query: any) => {
+        actual = query;
+        return { items: [], total: 0 };
+      },
+    },
+  } as any;
+  useStore.setState({ nav: { type: 'all' }, query: { sort: 'created_desc' } });
+  await useStore.getState().setNav({ type: 'attention' });
+  assert.equal(actual.needsAttention, true);
+  assert.equal(actual.trashed, undefined);
 });
 test('界面偏好持久化到本地，切换不修改业务数据', async () => {
   window.api = { bookmarks: { query: async () => ({ items: [], total: 0 }) } } as any;
@@ -227,7 +243,7 @@ test('引用定位清除旧筛选并展示真实记录，回收站条目不冒�
 
 test('连续快速收藏回到可批量整理的收件箱，而不是把列表锁在单条定位', async () => {
   let query: any;
-  window.api = { categories: { list: async () => [], counts: async () => ({}) }, tags: { list: async () => [], counts: async () => ({}) }, bookmarks: { create: async () => ({ bookmark: { id: 5 }, created: true }), get: async () => ({ id: 5 }), query: async (q: any) => { query = q; return { items: [{ id: 5 }], total: 1 }; }, trashCount: async () => 0 } } as any;
+  window.api = { categories: { list: async () => [], counts: async () => ({}) }, tags: { list: async () => [], counts: async () => ({}) }, bookmarks: { create: async () => ({ bookmark: { id: 5 }, created: true }), get: async () => ({ id: 5 }), query: async (q: any) => { query = q; return { items: [{ id: 5 }], total: 1 }; }, trashCount: async () => 0, attentionCount: async () => 0 } } as any;
   await useStore.getState().addBookmark({ url: 'https://example.test/new-capture' });
   assert.equal(useStore.getState().nav.type, 'inbox'); assert.equal(query.uncategorized, true); assert.equal(query.ids, undefined);
 });
