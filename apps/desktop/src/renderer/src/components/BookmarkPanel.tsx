@@ -37,8 +37,9 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
   const select = useStore((s) => s.select);
   const visit = useStore((s) => s.visit);
   const setSelected = useStore((s) => s.setSelected);
+  const selectionAnchor = useStore((s) => s.selectionAnchor);
+  const setSelectionAnchor = useStore((s) => s.setSelectionAnchor);
   const toggleSelect = useStore((s) => s.toggleSelect);
-  const selectionAnchor = React.useRef<number | null>(null);
   const query = useStore((s) => s.query);
   const setQuery = useStore((s) => s.setQuery);
   const run = useItemActions();
@@ -51,11 +52,11 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
     const result = applyClickSelection(
       bookmarks.map((item) => item.id),
       selectedIds,
-      selectionAnchor.current,
+      selectionAnchor,
       b.id,
       { shift: e.shiftKey, toggle: e.ctrlKey || e.metaKey },
     );
-    selectionAnchor.current = result.anchor;
+    setSelectionAnchor(result.anchor);
     setSelected(result.selected);
     if (e.shiftKey || e.ctrlKey || e.metaKey) {
       return;
@@ -67,12 +68,6 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
 
   const onItemMouseDown = (e: React.MouseEvent): void => {
     if (e.shiftKey) e.preventDefault();
-  };
-
-  const onKeyboardOpen = (b: Bookmark): void => {
-    onOpenPreview?.();
-    void select(b.id);
-    void visit(b.id);
   };
 
   const onDragStart = (e: React.DragEvent, b: Bookmark): void => {
@@ -133,18 +128,17 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
           {bookmarks.map((b) => {
             const picked = selectedIds.includes(b.id);
             return (
-              <BookmarkContextMenu key={b.id} b={b} categories={categories} isTrash={isTrash} run={run}>
+              <BookmarkContextMenu key={b.id} b={b} categories={categories} isTrash={isTrash} run={run} onPreview={() => { onOpenPreview?.(); void select(b.id); }}>
                 <div
                   className={`zc-card zc-card-grid ${selectedId === b.id ? 'selected' : ''} ${picked ? 'picked' : ''}`}
                   data-bookmark-id={b.id}
                   aria-label={b.title || b.url}
                   draggable
                   onDragStart={(e) => onDragStart(e, b)}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onKeyboardOpen(b); } }}
-              onMouseDown={onItemMouseDown}
-              onClick={(e) => onItemClick(e, b)}
+                  role="button"
+                  tabIndex={0}
+                  onMouseDown={onItemMouseDown}
+                  onClick={(e) => onItemClick(e, b)}
                 >
                   <div className="zc-card-cover">
                     {b.image ? (
@@ -209,7 +203,7 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
         isTrash={isTrash}
         onItemClick={onItemClick}
         onItemMouseDown={onItemMouseDown}
-        onKeyboardOpen={onKeyboardOpen}
+        onPreview={(b) => { onOpenPreview?.(); void select(b.id); }}
       />
       {pager}
     </div>

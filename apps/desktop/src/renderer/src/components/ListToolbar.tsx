@@ -12,10 +12,12 @@ import {
   CopyOutlined,
   RightOutlined,
   MoreOutlined,
+  TagsOutlined,
 } from '@ant-design/icons';
 import type { BookmarkSort } from '@zhicang/shared';
 import { useStore } from '../store';
 import { useI18n } from '../i18n';
+import { promptInput } from './promptInput';
 
 interface ListToolbarProps {
   onPaste?: () => void;
@@ -72,17 +74,15 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
     try { await task(); } catch (e) { message.error(cleanIpcError(e)); throw e; }
   };
   const promptTag = (): void => {
-    let val = '';
-    modal.confirm({
+    promptInput(modal, {
       title: t('toolbar.tagSelectedTitle'),
-      content: <Input placeholder={t('toolbar.tagNamePlaceholder')} onChange={(e) => (val = e.target.value)} />,
+      icon: <TagsOutlined />,
+      placeholder: t('toolbar.tagNamePlaceholder'),
       okText: t('toolbar.tagAdd'),
       cancelText: t('common.cancel'),
-      onOk: async () => {
-        if (val.trim()) {
-          await checkedAction(() => tagSelected(val.trim()));
-          message.success(t('toolbar.tagged'));
-        }
+      onSubmit: async (tag) => {
+        await checkedAction(() => tagSelected(tag));
+        message.success(t('toolbar.tagged'));
       },
     });
   };

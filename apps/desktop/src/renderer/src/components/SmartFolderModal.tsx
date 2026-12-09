@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Modal, Input, Select, Form, InputNumber, App as AntApp } from 'antd';
+import React, { useRef, useState } from 'react';
+import { Modal, Input, Select, Form, InputNumber, App as AntApp, type InputRef } from 'antd';
 import type { SmartFolderRule } from '@zhicang/shared';
 import { useStore } from '../store';
 import { useI18n } from '../i18n';
@@ -10,6 +10,7 @@ export default function SmartFolderModal({ open, onClose }: { open: boolean; onC
   const tags = useStore((s) => s.tags);
   const loadSmartFolders = useStore((s) => s.loadSmartFolders);
   const [name, setName] = useState('');
+  const nameInputRef = useRef<InputRef>(null);
   const [rule, setRule] = useState<SmartFolderRule>({});
 
   const submit = async (): Promise<void> => {
@@ -26,10 +27,10 @@ export default function SmartFolderModal({ open, onClose }: { open: boolean; onC
   };
 
   return (
-    <Modal title={t('smart.title')} open={open} onOk={submit} onCancel={onClose} okText={t('common.create')} cancelText={t('common.cancel')}>
+    <Modal title={t('smart.title')} open={open} afterOpenChange={(isOpen) => { if (isOpen) nameInputRef.current?.focus(); }} onOk={submit} onCancel={onClose} okText={t('common.create')} cancelText={t('common.cancel')}>
       <Form layout="vertical">
         <Form.Item label={t('smart.nameLabel')}>
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('smart.namePlaceholder')} />
+          <Input ref={nameInputRef} value={name} onChange={(e) => setName(e.target.value)} placeholder={t('smart.namePlaceholder')} />
         </Form.Item>
         <Form.Item label={t('smart.keywordLabel')}>
           <Input

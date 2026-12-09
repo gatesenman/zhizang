@@ -204,7 +204,7 @@ apps/desktop/src/
 
 - 主窗口在 Windows / Linux 上无边框（`frame: false`），macOS 用 `titleBarStyle: 'hiddenInset'` 保留红绿灯。渲染层的 `.zc-header` 即标题栏与拖拽区（`-webkit-app-region: drag`，其中的按钮 / 输入框逐个 `no-drag`），包含菜单按钮、Logo、搜索框、视图切换、新增、导入导出；非 macOS 末尾是 `components/WindowControls.tsx` 画的最小化 / 最大化 / 关闭。标题栏跟随应用主题。
 - 应用菜单结构定义在 `main/menu.ts`（纯数据，`buildMenu(lang, isMac)`，中英文两套标签）：文件、编辑、视图、工具、帮助。`index.ts` 的 `installMenu()` 转成原生菜单；菜单项点击后向渲染层发 `menu:command`，`App.tsx` 的 `menuActions` 表执行对应功能（帮助 → 使用文档由主进程直接打开）。无边框窗口没有菜单栏，标题栏最左的菜单按钮通过 `window:popupMenu` 弹出同一份原生菜单，快捷键始终生效。
-- 快捷键：Ctrl/Cmd+N 新增、+Shift+V 批量粘贴、+Shift+E 导出 JSON、+, 设置、+F 搜索、+K 命令面板、+1 / +2 卡片 / 列表、+B 侧栏、+Shift+D 深色、+G 图谱、+Shift+S 统计、+J 收藏助手、+Shift+Y 同步。其中 N / K / B 由渲染层处理（笔记编辑区内放行），菜单里只显示不注册。
+- 快捷键由 `renderer/src/shortcuts.ts` 集中定义；完整清单、列表键操作与上下文菜单见下方「键盘操作与上下文菜单（#14）」。N / K / B 等渲染层快捷键在可编辑区域内放行。
 - 新增 IPC：`window:minimize` / `window:toggleMaximize` / `window:close` / `window:isMaximized` / `window:popupMenu(x, y)` / `window:setChrome(lang, dark)`（语言或主题变化时重建菜单、更新窗口底色，并记入 settings 的 `ui_lang` / `ui_dark` 供下次启动使用）；事件 `window:maximized`、`menu:command`。preload 暴露为 `window.api.win.*` 与 `window.api.platform`。
 - 原次工具栏里的深色、语言按钮移入「视图」菜单。
 - 相关源码：`main/menu.ts`、`main/index.ts`、`preload/index.ts`、`components/WindowControls.tsx`、`App.tsx`、`styles.css`。测试：`test/menu.test.ts`。
@@ -214,3 +214,39 @@ apps/desktop/src/
 - 列表模式使用 28px 行高的表格，包含标题、域名、分类、标签与添加时间；标题支持 `title_asc` / `title_desc`（SQLite `NOCASE`），添加时间支持新旧排序。四个数据列可拖动调整宽度，双击恢复默认，宽度写入 localStorage。
 - 行支持 Shift 范围选择、Ctrl/Cmd 切换选择，表头复选框选择当前页；行上下文菜单、拖放与键盘打开预览保留。列在列表面板较窄时逐级收起，工具栏空间不足时将粘贴、展开详情、筛选和全选收纳到「更多」菜单。
 - 相关源码：`renderer/src/components/{BookmarkPanel,BookmarkTable,BookmarkItemParts,ListToolbar}.tsx`、`renderer/src/selection.ts`、`renderer/src/layout.ts`、`renderer/src/styles.css`、`main/db.ts`、`packages/shared/src/types.ts`、`renderer/src/i18n.tsx`。测试：`test/selection.test.ts`、`test/layout.test.ts`、`test/library.test.ts`。
+
+### 键盘操作与上下文菜单（#14）
+
+- `renderer/src/shortcuts.ts` 是快捷键单一来源；Settings →「快捷键」按全局 / 列表分组显示，帮助菜单「键盘快捷键」及 Ctrl/⌘+/ 可直接打开该页。`Mod` 在 Windows / Linux 显示为 Ctrl，在 macOS 显示为 ⌘。
+
+| 分组 | 按键 | 操作 |
+| --- | --- | --- |
+| 全局 | Ctrl/⌘+N | 新增收藏 |
+| 全局 | Ctrl/⌘+Shift+V | 批量粘贴链接 |
+| 全局 | Ctrl/⌘+Shift+E | 导出 JSON |
+| 全局 | Ctrl/⌘+, | 设置 |
+| 全局 | Ctrl/⌘+F | 搜索收藏 |
+| 全局 | Ctrl/⌘+K | 命令面板 |
+| 全局 | Ctrl/⌘+1、Ctrl/⌘+2 | 卡片 / 列表视图 |
+| 全局 | Ctrl/⌘+B | 显示 / 隐藏侧栏 |
+| 全局 | Ctrl/⌘+Shift+D | 切换深色模式 |
+| 全局 | Ctrl/⌘+G | 知识图谱 |
+| 全局 | Ctrl/⌘+Shift+S | 统计 |
+| 全局 | Ctrl/⌘+J | 收藏助手 |
+| 全局 | Ctrl/⌘+Shift+Y | 立即同步 |
+| 全局 | Ctrl/⌘+/ | 打开快捷键列表 |
+| 列表 | ↑ / ↓ | 上下移动当前项；搜索框中 ↓ 选择并聚焦第一条 |
+| 列表 | Shift+↑ / Shift+↓ | 按选择锚点扩展多选 |
+| 列表 | Enter | 在浏览器打开当前项并记录访问 |
+| 列表 | Space | 切换当前项预览 |
+| 列表 | Delete；macOS Backspace | 删除所选项或当前项；回收站中确认后永久删除 |
+| 列表 | S | 切换当前项或所选项星标 |
+| 列表 | F2 | 重命名收藏；焦点在分类时重命名分类 |
+| 列表 | Ctrl/⌘+A | 选择已加载收藏 |
+| 列表 | Esc | 清除多选；否则收起预览 |
+| 列表 | Shift+F10 / ContextMenu | 打开当前项上下文菜单 |
+
+- 列表键操作跳过输入框、文本编辑区、下拉选择等可编辑目标，也跳过按钮、链接、菜单项、标签页、复选框、滑块、分隔线、选项和侧栏控件；有可见 Modal 或打开的 Dropdown 时不分发列表操作。F2 在聚焦的分类项上仍可重命名分类。选中项仍可通过鼠标 / 键盘聚焦并打开；删除后按原列表顺序选中下一项。
+- 收藏右键菜单提供预览、浏览器打开、复制链接、星标、置顶、已读状态、移动分类、加标签、重命名、快照、链接检查、重新富化与移入回收站。分类菜单保留重命名 / 新建子分类 / 新建同级 / 删除；标签右键支持重命名与确认删除。重命名标签时会合并已存在的同名标签并刷新关联收藏的 FTS。
+- 含输入框的确认弹窗统一通过 `components/promptInput.tsx` 创建；组件在挂载和对话框开场动画后聚焦输入框，重命名时选中已有文本，非空内容可按 Enter 提交，提交失败或输入为空时弹窗保持打开。粘贴导入、分类、智能目录和新增收藏等普通弹窗打开后聚焦首个输入框。
+- 相关源码：`renderer/src/shortcuts.ts`、`renderer/src/selection.ts`、`renderer/src/App.tsx`、`renderer/src/components/{promptInput,BookmarkItemParts,BookmarkPanel,BookmarkTable,Sidebar,ListToolbar,SettingsModal,PasteImportModal,SmartFolderModal,AddBookmarkModal}.tsx`、`main/{menu,db,index}.ts`、`preload/index.ts`。测试：`test/shortcuts.test.ts`、`test/library.test.ts`、`test/menu.test.ts`。

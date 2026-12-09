@@ -23,6 +23,8 @@ import {
   categoryCounts,
   ensureCategoryByName,
   listTags,
+  renameTag,
+  deleteTag,
   tagCounts,
   queryBookmarks,
   createBookmark,
@@ -374,6 +376,8 @@ function registerIpc(): void {
   // 标签
   ipcMain.handle('tags:list', () => listTags());
   ipcMain.handle('tags:counts', () => tagCounts());
+  ipcMain.handle('tags:rename', (_e, oldName: string, newName: string) => renameTag(oldName, newName));
+  ipcMain.handle('tags:delete', (_e, name: string) => deleteTag(name));
 
   // 收藏
   ipcMain.handle('bookmarks:query', (_e, q: BookmarkQuery) => queryBookmarks(q));

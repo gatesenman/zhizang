@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Modal, Input, Typography, Tag } from 'antd';
 import { App as AntApp } from 'antd';
 import { useStore } from '../store';
@@ -17,6 +17,7 @@ export default function PasteImportModal({
   const { t } = useI18n();
   const [text, setText] = useState('');
   const [loading, setLoading] = useState(false);
+  const textAreaRef = useRef<React.ElementRef<typeof Input.TextArea>>(null);
   const loadBookmarks = useStore((s) => s.loadBookmarks);
   const loadTags = useStore((s) => s.loadTags);
 
@@ -52,11 +53,13 @@ export default function PasteImportModal({
       okButtonProps={{ disabled: !urls.length, loading }}
       cancelText={t('common.cancel')}
       width={560}
+      afterOpenChange={(isOpen) => { if (isOpen) textAreaRef.current?.focus(); }}
     >
       <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
         {t('paste.hint')}
       </Typography.Paragraph>
       <Input.TextArea
+        ref={textAreaRef}
         value={text}
         onChange={(e) => setText(e.target.value)}
         placeholder={t('paste.placeholder')}

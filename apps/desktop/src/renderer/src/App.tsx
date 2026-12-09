@@ -33,7 +33,10 @@ import { libraryPreviewState } from './library-presentation';
 import { useI18n } from './i18n';
 import Splitter from './components/Splitter';
 import WindowControls from './components/WindowControls';
+import { useItemActions } from './components/BookmarkItemParts';
 import { LIST_PANE, SIDER_PANE, SIDER_COLLAPSED_KEY, loadPane, savePane } from './layout';
+import { applyClickSelection } from './selection';
+import { isEditableTarget, isInteractiveTarget, listKeyAction } from './shortcuts';
 
 // 弹窗/面板按需懒加载：仅在打开时才加载对应代码块，缩小启动主包、加快冷启动。
 // 其中 GraphModal 依赖较重的 react-force-graph-2d（含 d3），收益最明显。
@@ -47,9 +50,20 @@ const GraphModal = lazy(() => import('./components/GraphModal'));
 const PasteImportModal = lazy(() => import('./components/PasteImportModal'));
 const OnboardingModal = lazy(() => import('./components/OnboardingModal'));
 
+function focusBookmark(id: number): void {
+  void useStore.getState().select(id).then(() => {
+    requestAnimationFrame(() => {
+      const element = document.querySelector<HTMLElement>(`[data-bookmark-id="${id}"]`);
+      element?.scrollIntoView({ block: 'nearest' });
+      element?.focus({ preventScroll: true });
+    });
+  });
+}
+
 export default function App(): React.ReactElement {
   const { message, modal } = AntApp.useApp();
   const { t, lang, setLang } = useI18n();
+  const runItemAction = useItemActions();
   const init = useStore((s) => s.init);
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
@@ -71,6 +85,7 @@ export default function App(): React.ReactElement {
   const [initError, setInitError] = useState('');
   const [initializing, setInitializing] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState('general');
   const [addOpen, setAddOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
@@ -84,8 +99,11 @@ export default function App(): React.ReactElement {
   const selectedId = useStore((s) => s.selectedId);
   const bookmarks = useStore((s) => s.bookmarks);
   const [collapsedPreviewId, setCollapsedPreviewId] = useState<number | null>(null);
+  const collapsedPreviewRef = useRef<number | null>(collapsedPreviewId);
+  collapsedPreviewRef.current = collapsedPreviewId;
   const { available: previewAvailable, visible: previewVisible } = libraryPreviewState(selectedId, bookmarks.map((b) => b.id), collapsedPreviewId);
   const closePreview = (): void => {
+    collapsedPreviewRef.current = selectedId;
     setCollapsedPreviewId(selectedId);
     // Keep the panel mounted: pending note saves and the webview survive collapsing.
     requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-bookmark-id="${selectedId}"]`)?.focus({ preventScroll: true }));
@@ -109,6 +127,8 @@ export default function App(): React.ReactElement {
     localStorage.setItem(SIDER_COLLAPSED_KEY, v ? '0' : '1');
     return !v;
   });
+  const keyActionsRef = useRef({ t, modal, runItemAction, toggleSider, closePreview });
+  keyActionsRef.current = { t, modal, runItemAction, toggleSider, closePreview };
   const queryKeyword = useStore((s) => s.query.keyword);
   useEffect(() => { setKeyword(queryKeyword ?? ''); }, [queryKeyword]);
   const [linkProgress, setLinkProgress] = useState<{ checked: number; total: number } | null>(null);
@@ -144,20 +164,6 @@ export default function App(): React.ReactElement {
       }
     });
     const offChanged = window.api.on('bookmarks:changed', scheduleRefresh);
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.defaultPrevented || (e.target instanceof HTMLElement && e.target.closest('.zc-note-editor'))) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setCmdOpen(true);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
-        e.preventDefault();
-        setAddOpen(true);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
-        e.preventDefault();
-        toggleSider();
-      }
-    };
-    window.addEventListener('keydown', onKey);
     return () => {
       offUpd();
       offAi();
@@ -165,13 +171,174 @@ export default function App(): React.ReactElement {
       offLinks();
       offChanged();
       if (refreshTimer) clearTimeout(refreshTimer);
-      window.removeEventListener('keydown', onKey);
     };
     // 仅挂载时初始化一次（注册 IPC 监听与快捷键），依赖刻意留空。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const searchRef = useRef<InputRef>(null);
+  const openSettings = (tab = 'general'): void => {
+    setSettingsInitialTab(tab);
+    setSettingsOpen(true);
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented || isEditableTarget(e.target)) return;
+      const runtime = keyActionsRef.current;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen(true);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        setAddOpen(true);
+        return;
+      }
+      if (mod && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        runtime.toggleSider();
+        return;
+      }
+      const modalOpen = Array.from(document.querySelectorAll<HTMLElement>('.ant-modal-wrap'))
+        .some((element) => getComputedStyle(element).display !== 'none');
+      if (modalOpen || document.querySelector('.ant-dropdown:not(.ant-dropdown-hidden)')) return;
+
+      const action = listKeyAction(e, window.api.platform);
+      if (!action) return;
+      const categoryElement = action === 'rename' && document.activeElement instanceof HTMLElement
+        ? document.activeElement.closest<HTMLElement>('[data-category-id]')
+        : null;
+      const categoryId = Number(categoryElement?.dataset.categoryId);
+      if (action === 'rename' && categoryId) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('zc:rename-category', { detail: { id: categoryId } }));
+        return;
+      }
+      if (
+        action === 'prev' || action === 'next' || action === 'extendPrev' || action === 'extendNext'
+        || action === 'open' || action === 'togglePreview' || action === 'delete' || action === 'star'
+        || action === 'escape' || action === 'contextMenu' || action === 'rename'
+      ) {
+        if (isInteractiveTarget(e.target)) return;
+      }
+      const state = useStore.getState();
+      const orderedIds = state.bookmarks.map((bookmark) => bookmark.id);
+      const currentId = state.selectedId;
+      const current = state.bookmarks.find((bookmark) => bookmark.id === currentId);
+      if (action === 'prev' || action === 'next' || action === 'extendPrev' || action === 'extendNext') {
+        e.preventDefault();
+        if (!orderedIds.length) return;
+        const index = currentId == null ? -1 : orderedIds.indexOf(currentId);
+        const direction = action === 'prev' || action === 'extendPrev' ? -1 : 1;
+        const targetIndex = index < 0 ? 0 : Math.max(0, Math.min(orderedIds.length - 1, index + direction));
+        const targetId = orderedIds[targetIndex];
+        if (action === 'extendPrev' || action === 'extendNext') {
+          const selection = applyClickSelection(orderedIds, state.selectedIds, state.selectionAnchor, targetId, { shift: true, toggle: true });
+          state.setSelected(selection.selected);
+          state.setSelectionAnchor(selection.anchor);
+        } else if (state.selectionAnchor == null) {
+          state.setSelectionAnchor(targetId);
+        }
+        if (currentId != null && collapsedPreviewRef.current === currentId) {
+          collapsedPreviewRef.current = targetId;
+          setCollapsedPreviewId(targetId);
+        }
+        focusBookmark(targetId);
+        return;
+      }
+      if (action === 'open') {
+        e.preventDefault();
+        if (current) {
+          void window.api.openExternal(current.url);
+          void state.visit(current.id);
+        }
+      } else if (action === 'togglePreview') {
+        e.preventDefault();
+        if (currentId != null) {
+          const visible = libraryPreviewState(currentId, orderedIds, collapsedPreviewRef.current).visible;
+          const nextCollapsed = visible ? currentId : null;
+          collapsedPreviewRef.current = nextCollapsed;
+          setCollapsedPreviewId(nextCollapsed);
+        }
+      } else if (action === 'delete') {
+        e.preventDefault();
+        const removedIds = state.selectedIds.length ? state.selectedIds : currentId == null ? [] : [currentId];
+        if (!removedIds.length) return;
+        const removed = new Set(removedIds);
+        const nextIndex = Math.max(...removedIds.map((id) => orderedIds.indexOf(id)).filter((i) => i >= 0));
+        const nextId = orderedIds.slice(nextIndex + 1).find((id) => !removed.has(id)) ?? null;
+        const selectNext = async (): Promise<void> => {
+          if (nextId == null) {
+            await useStore.getState().select(null);
+            return;
+          }
+          focusBookmark(nextId);
+        };
+        if (state.selectedIds.length) {
+          if (state.nav.type === 'trash') {
+            runtime.modal.confirm({
+              title: runtime.t('bookmark.deleteForever'),
+              content: runtime.t('toolbar.selectedN', { n: removedIds.length }),
+              okText: runtime.t('bookmark.deleteForever'),
+              okButtonProps: { danger: true },
+              cancelText: runtime.t('common.cancel'),
+              onOk: async () => {
+                await useStore.getState().purgeSelected();
+                await selectNext();
+              },
+            });
+          } else {
+            void state.trashSelected().then(selectNext);
+          }
+        } else if (current) {
+          void runtime.runItemAction('delete', current, selectNext);
+        }
+      } else if (action === 'star') {
+        e.preventDefault();
+        if (state.selectedIds.length) {
+          const selected = state.bookmarks.filter((bookmark) => state.selectedIds.includes(bookmark.id));
+          const favorite = !selected.every((bookmark) => bookmark.favorite);
+          void window.api.bookmarks.favoriteMany(state.selectedIds, favorite).then(() => state.loadBookmarks());
+        } else if (current) {
+          void state.toggleFavorite(current);
+        }
+      } else if (action === 'rename') {
+        e.preventDefault();
+        if (current && state.nav.type !== 'trash') {
+          void runtime.runItemAction('rename', current);
+        }
+      } else if (action === 'selectAll') {
+        e.preventDefault();
+        state.setSelected(orderedIds);
+      } else if (action === 'escape') {
+        if (state.selectedIds.length) {
+          e.preventDefault();
+          state.clearSelection();
+        } else if (libraryPreviewState(currentId, orderedIds, collapsedPreviewRef.current).visible) {
+          e.preventDefault();
+          runtime.closePreview();
+        }
+      } else if (action === 'contextMenu') {
+        e.preventDefault();
+        if (currentId != null) {
+          const element = document.querySelector<HTMLElement>(`[data-bookmark-id="${currentId}"]`);
+          if (element) {
+            const rect = element.getBoundingClientRect();
+            element.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: rect.left + 24, clientY: rect.bottom - 4 }));
+          }
+        }
+      } else if (action === 'shortcuts') {
+        e.preventDefault();
+        openSettings('shortcuts');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // The listener reads current app actions through keyActionsRef.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // 菜单命令在挂载时只订阅一次，处理函数每次渲染更新，保证读到最新状态。
   const menuHandler = useRef<(cmd: string) => void>(() => undefined);
   useEffect(() => window.api.on('menu:command', (cmd: string) => menuHandler.current(cmd)), []);
@@ -260,7 +427,8 @@ export default function App(): React.ReactElement {
     'export.html': () => doExport('html'),
     'export.json': () => doExport('json'),
     'backup.create': async () => { const r = await window.api.io.backup(); if (r) message.success(t('header.exportedTo', { path: r.path })); },
-    'settings.open': () => setSettingsOpen(true),
+    'settings.open': () => openSettings(),
+    'help.shortcuts': () => openSettings('shortcuts'),
     'search.focus': () => searchRef.current?.focus({ cursor: 'all' }),
     'palette.open': () => setCmdOpen(true),
     'view.card': () => setView('card'),
@@ -322,6 +490,14 @@ export default function App(): React.ReactElement {
           onChange={(e) => { setKeyword(e.target.value); void setQuery({ keyword: e.target.value }); }}
           onPressEnter={() => setQuery({ keyword })}
           onClear={() => setQuery({ keyword: '' })}
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowDown') return;
+            const first = useStore.getState().bookmarks[0];
+            if (!first) return;
+            e.preventDefault();
+            searchRef.current?.blur();
+            focusBookmark(first.id);
+          }}
           suffix={
             <Tooltip title={t('header.cmdTip')}>
               <span
@@ -436,10 +612,10 @@ export default function App(): React.ReactElement {
           </Tooltip>
           <Tooltip title={license.activated ? t('header.licensedTip', { email: license.email ?? '' }) : t('header.trialTip')}>
             <Badge dot={!license.activated} color="orange">
-              <Button aria-label={lang === 'zh' ? '授权信息' : 'License'} icon={<SafetyCertificateOutlined />} onClick={() => setSettingsOpen(true)} type={license.activated ? 'default' : 'dashed'} />
+              <Button aria-label={lang === 'zh' ? '授权信息' : 'License'} icon={<SafetyCertificateOutlined />} onClick={() => openSettings()} type={license.activated ? 'default' : 'dashed'} />
             </Badge>
           </Tooltip>
-          <Button aria-label={lang === 'zh' ? '设置' : 'Settings'} icon={<SettingOutlined />} onClick={() => setSettingsOpen(true)} />
+          <Button aria-label={lang === 'zh' ? '设置' : 'Settings'} icon={<SettingOutlined />} onClick={() => openSettings()} />
         </Space>
       </div>
 
@@ -490,7 +666,7 @@ export default function App(): React.ReactElement {
 
       {/* 懒加载弹窗：仅在打开时挂载，关闭即卸载；fallback=null 不打断主界面 */}
       <Suspense fallback={null}>
-        {settingsOpen && <SettingsModal open onClose={() => setSettingsOpen(false)} />}
+        {settingsOpen && <SettingsModal open initialTab={settingsInitialTab} onClose={() => setSettingsOpen(false)} />}
         {addOpen && <AddBookmarkModal open onClose={() => setAddOpen(false)} />}
         {cmdOpen && (
           <CommandPalette
@@ -506,7 +682,7 @@ export default function App(): React.ReactElement {
         {aiOpen && <AIPanel open onClose={() => setAiOpen(false)} />}
         {graphOpen && <GraphModal open onClose={() => setGraphOpen(false)} />}
         {pasteOpen && <PasteImportModal open onClose={() => setPasteOpen(false)} />}
-        {onboardOpen && <OnboardingModal open onClose={() => setOnboardOpen(false)} onConfigure={() => setSettingsOpen(true)} />}
+        {onboardOpen && <OnboardingModal open onClose={() => setOnboardOpen(false)} onConfigure={() => openSettings()} />}
       </Suspense>
     </div>
   );

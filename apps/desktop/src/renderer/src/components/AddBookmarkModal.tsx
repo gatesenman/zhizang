@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Modal, Input, Select, Form, App as AntApp, Typography, Alert, Button, Space } from 'antd';
+import React, { useRef, useState } from 'react';
+import { Modal, Input, Select, Form, App as AntApp, Typography, Alert, Button, Space, type InputRef } from 'antd';
 import { normalizeCaptureUrl } from '../workflow';
 import { useStore } from '../store';
 import { cleanIpcError } from '../util';
@@ -16,6 +16,7 @@ export default function AddBookmarkModal({ open, onClose }: { open: boolean; onC
   const [tags, setTags] = useState<string[]>([]);
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const urlInputRef = useRef<InputRef>(null);
 
   const reset = (): void => {
     setTrashedId(null);
@@ -53,6 +54,7 @@ export default function AddBookmarkModal({ open, onClose }: { open: boolean; onC
       open={open}
       onOk={() => void submit()}
       confirmLoading={submitting}
+      afterOpenChange={(isOpen) => { if (isOpen) urlInputRef.current?.focus(); }}
       onCancel={() => {
         reset();
         onClose();
@@ -64,6 +66,7 @@ export default function AddBookmarkModal({ open, onClose }: { open: boolean; onC
       <Form layout="vertical">
         <Form.Item label={t('add.urlLabel')}>
           <Input
+            ref={urlInputRef}
             autoFocus
             value={url}
             onChange={(e) => { setUrl(e.target.value); setTrashedId(null); }}
