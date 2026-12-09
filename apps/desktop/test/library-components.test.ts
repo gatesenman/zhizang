@@ -12,13 +12,42 @@ const original = storeModule.useStore;
 const initial = original.getState();
 let state = { ...initial };
 storeModule.useStore = Object.assign((selector: any) => selector(state), { getState: () => state });
-const { I18nProvider } = require('../src/renderer/src/i18n');
+const { I18nProvider, translate } = require('../src/renderer/src/i18n');
 const ListToolbar = require('../src/renderer/src/components/ListToolbar').default;
 const BookmarkPanel = require('../src/renderer/src/components/BookmarkPanel').default;
+const { LinkStatusBadge, linkStatusDetail } = require('../src/renderer/src/components/LinkStatusBadge');
 function render(component: any): string {
   return renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(AntApp, null, React.createElement(component))));
 }
 
+test('需要处理列表显示批量处置操作', () => {
+  state = { ...initial, nav: { type: 'attention' }, total: 2, selectedIds: [1, 2] };
+  const html = render(ListToolbar);
+  assert.match(html, /需要处理/);
+  assert.match(html, /重试抓取/);
+  assert.match(html, /使用存档链接/);
+  assert.match(html, /删除/);
+});
+test('链接状态徽标区分失败、失效与重定向', () => {
+  const renderBadge = (bookmark: any): string => renderToStaticMarkup(
+    React.createElement(I18nProvider, null, React.createElement(AntApp, null, React.createElement(LinkStatusBadge, { bookmark }))),
+  );
+  assert.match(renderBadge({ status: 'active', fetchState: 'failed', fetchError: 'dns' }), /抓取失败/);
+  assert.match(renderBadge({ status: 'dead', httpStatus: 404, fetchState: 'ok' }), /链接失效/);
+  assert.match(renderBadge({ status: 'active', fetchState: 'ok', finalUrl: 'https://example.test/new' }), /已重定向/);
+});
+test('预览详情文字展示失败原因、重试状态和跳转地址', () => {
+  const t = (key: string, vars?: Record<string, string | number>): string => translate('zh', key, vars);
+  const failure = linkStatusDetail({
+    status: 'active',
+    fetchState: 'failed',
+    fetchError: 'dns',
+    nextFetchAt: Date.now() + 120_000,
+  }, t);
+  assert.match(failure ?? '', /无法解析域名 · 将在 2 分钟后自动重试/);
+  assert.equal(linkStatusDetail({ status: 'dead', httpStatus: 404 }, t), 'HTTP 404');
+  assert.equal(linkStatusDetail({ status: 'active', fetchState: 'ok', finalUrl: 'https://example.test/new' }, t), 'https://example.test/new');
+});
 test('内容头只有一个标题，计数合并，无条件不显示重复扩大范围或新增', () => {
   state = { ...initial, nav: { type: 'favorite' } };
   const html = render(ListToolbar);

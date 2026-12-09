@@ -20,6 +20,17 @@ import { initDb, getDb, createBookmark, updateBookmark, queryBookmarks, getBookm
   createSmartFolder, listSmartFolders, hashUrl, getSetting, setSetting, applyRemote,
   applyAutoClassification, acceptAutoClassification, revertAutoClassification,
   addTagToBookmarks, needsLocalClassification, changedSince } from '../src/main/db';
+import {
+  attentionCount,
+  dueFetchRetries,
+  recordFetchFailure,
+  recordFetchSuccess,
+  recordLinkCheck,
+  replaceBookmarkUrl,
+  resetFetchRetry,
+  waitingForNetwork,
+} from '../src/main/db';
+import { MAX_FETCH_ATTEMPTS, RETRY_DELAYS_MS } from '../src/main/fetch-status';
 import { askBookmarks, questionTerms, hasValidCitations } from '../src/main/assistant';
 import { importJson, exportJson, importCsv } from '../src/main/import-export';
 import { startBridge, stopBridge } from '../src/main/bridge';
@@ -52,6 +63,179 @@ test('slim 列表查询省略正文摘录，普通查询仍保留', () => {
   updateBookmark(bookmark.id, { contentExcerpt: '较长的网页正文摘录' });
   assert.equal(queryBookmarks({ ids: [bookmark.id] }).items[0].contentExcerpt, '较长的网页正文摘录');
   assert.equal(queryBookmarks({ ids: [bookmark.id], slim: true }).items[0].contentExcerpt, undefined);
+  assert.equal(queryBookmarks({ ids: [bookmark.id], slim: true }).items[0].fetchState, 'ok');
+});
+
+test('抓取失败记录退避与离线状态，成功时清理并恢复死链', () => {
+  const retry = createBookmark({ url: 'https://fetch-state.example.test/retry', title: 'Retry state' });
+  getDb().prepare('UPDATE bookmarks SET updated_at = 1 WHERE id = ?').run(retry.id);
+  const firstFailure = recordFetchFailure(retry.id, {
+    code: 'refused',
+    retriable: true,
+    countAttempt: true,
+  })!;
+  assert.equal(firstFailure.fetchState, 'failed');
+  assert.equal(firstFailure.fetchError, 'refused');
+  assert.equal(firstFailure.fetchAttempts, 1);
+  assert.ok(firstFailure.nextFetchAt! >= Date.now() + 59_000);
+  assert.ok(firstFailure.nextFetchAt! <= Date.now() + 61_000);
+  assert.equal(firstFailure.updatedAt, 1);
+  assert.deepEqual(dueFetchRetries(firstFailure.nextFetchAt! - 1, 20), []);
+  assert.deepEqual(dueFetchRetries(firstFailure.nextFetchAt!, 20), [retry.id]);
+  assert.deepEqual(resetFetchRetry([retry.id]), [retry.id]);
+  assert.equal(getBookmark(retry.id)?.updatedAt, firstFailure.updatedAt);
+
+  const offline = createBookmark({ url: 'https://fetch-state.example.test/offline', title: 'Offline state' });
+  const offlineFailure = recordFetchFailure(offline.id, {
+    code: 'offline',
+    retriable: true,
+    countAttempt: false,
+  })!;
+  assert.equal(offlineFailure.fetchAttempts, 0);
+  assert.equal(offlineFailure.nextFetchAt, null);
+  assert.ok(waitingForNetwork(20).includes(offline.id));
+  assert.deepEqual(resetFetchRetry([offline.id]), [offline.id]);
+
+  const permanent = createBookmark({ url: 'https://fetch-state.example.test/tls', title: 'TLS state' });
+  recordFetchFailure(permanent.id, { code: 'tls', retriable: false, countAttempt: true });
+  assert.ok(!waitingForNetwork(20).includes(permanent.id));
+
+  const dead = createBookmark({ url: 'https://fetch-state.example.test/dead', title: 'Dead state' });
+  const deadFailure = recordFetchFailure(dead.id, {
+    code: 'http_404',
+    retriable: false,
+    httpStatus: 404,
+    countAttempt: true,
+  })!;
+  assert.equal(deadFailure.status, 'dead');
+  assert.equal(deadFailure.httpStatus, 404);
+  const recovered = recordFetchSuccess(dead.id, { finalUrl: dead.url, httpStatus: 200 })!;
+  assert.equal(recovered.fetchState, 'ok');
+  assert.equal(recovered.fetchError, null);
+  assert.equal(recovered.fetchAttempts, 0);
+  assert.equal(recovered.nextFetchAt, null);
+  assert.equal(recovered.status, 'active');
+  assert.equal(recovered.httpStatus, 200);
+});
+
+test('数据库允许全部五段退避，并在第六次尝试后停止', () => {
+  const bookmark = createBookmark({ url: 'https://fetch-state.example.test/full-backoff', title: 'Full backoff' });
+  let current = getBookmark(bookmark.id)!;
+  RETRY_DELAYS_MS.forEach((delay, index) => {
+    const before = Date.now();
+    current = recordFetchFailure(bookmark.id, {
+      code: 'refused',
+      retriable: true,
+      countAttempt: true,
+    })!;
+    const after = Date.now();
+    assert.equal(current.fetchAttempts, index + 1);
+    assert.ok(current.nextFetchAt! >= before + delay);
+    assert.ok(current.nextFetchAt! <= after + delay);
+    assert.ok(dueFetchRetries(current.nextFetchAt!, 1000).includes(bookmark.id));
+  });
+
+  current = recordFetchFailure(bookmark.id, {
+    code: 'refused',
+    retriable: true,
+    countAttempt: true,
+  })!;
+  assert.equal(current.fetchAttempts, MAX_FETCH_ATTEMPTS);
+  assert.equal(current.nextFetchAt, null);
+  assert.ok(!dueFetchRetries(Number.MAX_SAFE_INTEGER, 20).includes(bookmark.id));
+  assert.ok(!waitingForNetwork(20).includes(bookmark.id));
+});
+
+test('抓取本地状态不推进同步时间戳，仅同步状态变化时更新', () => {
+  const bookmark = createBookmark({ url: 'https://fetch-state.example.test/sync-time', title: 'Sync time' });
+  getDb().prepare('UPDATE bookmarks SET updated_at = 10 WHERE id = ?').run(bookmark.id);
+
+  const failed = recordFetchFailure(bookmark.id, {
+    code: 'refused',
+    retriable: true,
+    countAttempt: true,
+  })!;
+  assert.equal(failed.updatedAt, 10);
+  assert.deepEqual(resetFetchRetry([bookmark.id]), [bookmark.id]);
+  assert.equal(getBookmark(bookmark.id)?.updatedAt, 10);
+
+  const success = recordFetchSuccess(bookmark.id, { finalUrl: null, httpStatus: 200 })!;
+  assert.equal(success.updatedAt, 10);
+  const activeCheck = recordLinkCheck(bookmark.id, { httpStatus: 200, finalUrl: null })!;
+  assert.equal(activeCheck.updatedAt, 10);
+
+  const deadCheck = recordLinkCheck(bookmark.id, { httpStatus: 404, finalUrl: null })!;
+  assert.equal(deadCheck.status, 'dead');
+  assert.ok(deadCheck.updatedAt > 10);
+  const sameDeadStatus = recordFetchFailure(bookmark.id, {
+    code: 'http_410',
+    retriable: false,
+    httpStatus: 410,
+    countAttempt: true,
+  })!;
+  assert.equal(sameDeadStatus.updatedAt, deadCheck.updatedAt);
+  const recovered = recordFetchSuccess(bookmark.id, { finalUrl: null, httpStatus: 200 })!;
+  assert.equal(recovered.status, 'active');
+  assert.ok(recovered.updatedAt > sameDeadStatus.updatedAt);
+});
+
+test('需要处理查询与计数覆盖失败、死链和重定向但排除回收站', () => {
+  const failed = createBookmark({ url: 'https://attention.example.test/failed', title: 'Attention failed' });
+  recordFetchFailure(failed.id, { code: 'dns', retriable: true, countAttempt: true });
+  const dead = createBookmark({ url: 'https://attention.example.test/dead', title: 'Attention dead' });
+  recordFetchFailure(dead.id, { code: 'http_410', retriable: false, httpStatus: 410, countAttempt: true });
+  const redirected = createBookmark({ url: 'https://attention.example.test/from', title: 'Attention redirect' });
+  recordFetchSuccess(redirected.id, {
+    finalUrl: 'https://attention.example.test/to',
+    httpStatus: 200,
+  });
+  const trashed = createBookmark({ url: 'https://attention.example.test/trashed', title: 'Attention trashed' });
+  recordFetchFailure(trashed.id, { code: 'refused', retriable: true, countAttempt: true });
+  trashBookmarks([trashed.id]);
+
+  const ids = queryBookmarkIds({ needsAttention: true });
+  assert.ok(ids.includes(failed.id));
+  assert.ok(ids.includes(dead.id));
+  assert.ok(ids.includes(redirected.id));
+  assert.ok(!ids.includes(trashed.id));
+  assert.equal(attentionCount(), ids.length);
+});
+
+test('替换链接更新哈希与 FTS，保留首次原地址并拒绝重复 URL', () => {
+  const bookmark = createBookmark({ url: 'https://replace.example.test/original', title: 'Replace source' });
+  recordFetchFailure(bookmark.id, { code: 'refused', retriable: true, countAttempt: true });
+  const firstUrl = 'https://archive.example.test/uniquearchivepath900';
+  const first = replaceBookmarkUrl(bookmark.id, firstUrl);
+  assert.equal(first.url, firstUrl);
+  assert.equal(first.urlHash, hashUrl(firstUrl));
+  assert.equal(first.originalUrl, bookmark.url);
+  assert.equal(first.finalUrl, null);
+  assert.equal(first.fetchState, 'ok');
+  assert.equal(first.fetchError, null);
+  assert.equal(first.fetchAttempts, 0);
+  assert.equal(first.nextFetchAt, null);
+  assert.equal(first.status, 'active');
+  assert.deepEqual(queryBookmarkIds({ keyword: 'uniquearchivepath900' }), [bookmark.id]);
+
+  const secondUrl = 'https://archive.example.test/uniquearchivepath901';
+  const second = replaceBookmarkUrl(bookmark.id, secondUrl);
+  assert.equal(second.urlHash, hashUrl(secondUrl));
+  assert.equal(second.originalUrl, bookmark.url);
+  const duplicate = createBookmark({ url: 'https://duplicate.example.test/target', title: 'Existing target' });
+  assert.throws(() => replaceBookmarkUrl(bookmark.id, duplicate.url), /已被其他收藏使用/);
+  assert.equal(getBookmark(bookmark.id)?.url, secondUrl);
+
+  const redirect = createBookmark({ url: 'http://www.redirect.example.test/path/#before', title: 'Redirect check' });
+  recordLinkCheck(redirect.id, { httpStatus: 200, finalUrl: 'https://redirect.example.test/path' });
+  assert.equal(getBookmark(redirect.id)?.finalUrl, null);
+  recordLinkCheck(redirect.id, { httpStatus: 200, finalUrl: 'https://redirect.example.test/next' });
+  assert.equal(getBookmark(redirect.id)?.finalUrl, 'https://redirect.example.test/next');
+
+  const syncItem = changedSince(0).find((item) => item.urlHash === second.urlHash)!;
+  assert.equal('fetchState' in syncItem, false);
+  assert.equal('fetchError' in syncItem, false);
+  assert.equal('finalUrl' in syncItem, false);
+  assert.equal('originalUrl' in syncItem, false);
 });
 
 test('标题排序：使用不区分大小写的升序和降序', () => {

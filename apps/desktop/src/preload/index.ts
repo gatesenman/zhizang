@@ -36,6 +36,7 @@ type UndoDetail = { favorite: boolean } | { readState: ReadState };
 type UndoInfo = { id: number; kind: UndoKind; count: number; detail?: UndoDetail };
 type UndoableOperationResult = { undo: UndoInfo | null };
 type UndoRunResult = { kind: UndoKind; count: number; ids: number[] };
+type FetchReplacementResult = { replaced: number; missing: number[]; failed: { id: number; error: string }[] };
 
 function on(channel: 'capture:status', cb: (payload: QuickCaptureStatus) => void): () => void;
 function on(channel: 'capture:reveal', cb: (payload: number) => void): () => void;
@@ -80,6 +81,10 @@ const api = {
     restore: (ids: number[]) => ipcRenderer.invoke('bookmarks:restore', ids),
     emptyTrash: () => ipcRenderer.invoke('bookmarks:emptyTrash'),
     trashCount: () => ipcRenderer.invoke('bookmarks:trashCount'),
+    attentionCount: (): Promise<number> => ipcRenderer.invoke('bookmarks:attentionCount'),
+    retryFetch: (ids: number[]): Promise<{ queued: number }> => ipcRenderer.invoke('bookmarks:retryFetch', ids),
+    useArchive: (ids: number[]): Promise<FetchReplacementResult> => ipcRenderer.invoke('bookmarks:useArchive', ids),
+    useFinalUrl: (ids: number[]): Promise<FetchReplacementResult> => ipcRenderer.invoke('bookmarks:useFinalUrl', ids),
     move: (ids: number[], categoryId: number | null): Promise<UndoableOperationResult> =>
       ipcRenderer.invoke('bookmarks:move', ids, categoryId),
     addTag: (ids: number[], tag: string): Promise<UndoableOperationResult> =>
@@ -111,7 +116,14 @@ const api = {
   },
   links: {
     checkAll: () => ipcRenderer.invoke('links:checkAll'),
-    check: (id: number) => ipcRenderer.invoke('links:check', id),
+    check: (id: number): Promise<{
+      id: number;
+      url: string;
+      httpStatus: number | null;
+      finalUrl: string | null;
+      status: Bookmark['status'];
+      error?: string;
+    } | null> => ipcRenderer.invoke('links:check', id),
   },
   snapshot: {
     save: (id: number) => ipcRenderer.invoke('snapshot:save', id),

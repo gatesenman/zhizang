@@ -10,6 +10,7 @@ import {
   DeleteOutlined,
   InboxOutlined,
   ReadOutlined,
+  WarningOutlined,
   ThunderboltOutlined,
   EditOutlined,
   MoreOutlined,
@@ -147,6 +148,7 @@ export default function Sidebar(): React.ReactElement {
   const tagCounts = useStore((s) => s.tagCounts);
   const smartFolders = useStore((s) => s.smartFolders);
   const trashCnt = useStore((s) => s.trashCnt);
+  const attentionCnt = useStore((s) => s.attentionCnt);
   const nav = useStore((s) => s.nav);
   const appView = useStore((s) => s.appView);
   const query = useStore((s) => s.query);
@@ -470,6 +472,7 @@ export default function Sidebar(): React.ReactElement {
         <NavItem active={is('all')} icon={<AppstoreOutlined />} label={t('sidebar.navAll')} onClick={() => setNav({ type: 'all' })} />
         <NavItem active={is('favorite')} icon={<StarOutlined />} label={t('sidebar.navFavorite')} onClick={() => setNav({ type: 'favorite' })} />
         <NavItem active={is('unread')} icon={<ReadOutlined />} label={t('sidebar.navUnread')} onClick={() => setNav({ type: 'unread' })} />
+        <NavItem active={is('attention')} icon={<WarningOutlined />} label={t('sidebar.navAttention')} count={attentionCnt} onClick={() => setNav({ type: 'attention' })} />
         <NavItem
           active={is('trash')}
           icon={<InboxOutlined />}
