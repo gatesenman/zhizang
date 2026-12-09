@@ -7,6 +7,7 @@ export type ListKeyAction =
   | 'togglePreview'
   | 'delete'
   | 'star'
+  | 'undo'
   | 'rename'
   | 'selectAll'
   | 'escape'
@@ -19,6 +20,7 @@ export const SHORTCUTS: { keys: string; zh: string; en: string; group: 'global' 
   { keys: 'Mod+Shift+E', zh: '导出 JSON', en: 'Export JSON', group: 'global' },
   { keys: 'Mod+,', zh: '设置', en: 'Settings', group: 'global' },
   { keys: 'Mod+F', zh: '搜索收藏', en: 'Search bookmarks', group: 'global' },
+  { keys: 'Mod+Z', zh: '撤销上一步操作', en: 'Undo last action', group: 'global' },
   { keys: 'Mod+K', zh: '命令面板', en: 'Command palette', group: 'global' },
   { keys: 'Mod+1', zh: '卡片视图', en: 'Card view', group: 'global' },
   { keys: 'Mod+2', zh: '列表视图', en: 'List view', group: 'global' },
@@ -118,6 +120,7 @@ export function listKeyAction(
   const mod = platform === 'darwin' ? e.metaKey : e.ctrlKey;
   if (e.altKey) return null;
 
+  if (mod && !e.shiftKey && e.key.toLowerCase() === 'z') return 'undo';
   if (mod && !e.shiftKey && e.key.toLowerCase() === 'a') return 'selectAll';
   if (mod && !e.shiftKey && e.key === '/') return 'shortcuts';
   if (e.shiftKey && !mod && e.key === 'F10') return 'contextMenu';

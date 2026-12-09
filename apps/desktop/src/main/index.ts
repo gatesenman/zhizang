@@ -45,6 +45,8 @@ import {
   trashBookmarks,
   purgeTrashedBookmarks,
   restoreBookmarks,
+  captureUndoState,
+  restoreUndoState,
   emptyTrash,
   trashCount,
   moveBookmarks,
@@ -77,6 +79,8 @@ import {
   clearEmbeddings,
   embeddingStats,
 } from './db';
+import type { UndoField } from './db';
+import { UndoStack, type UndoDetail, type UndoKind } from './undo';
 import type {
   ReadState,
   SmartFolderRule,
@@ -139,6 +143,7 @@ let tray: Tray | null = null;
 let quitting = false;
 let trayMenuLang: MenuLang = 'zh';
 const queue = new TaskQueue(3);
+const undoStack = new UndoStack();
 
 const DEFAULT_LLM: LlmConfig = {
   provider: 'deepseek',
@@ -178,6 +183,31 @@ function getEmbeddingConfig(): EmbeddingConfig {
 
 function broadcast(channel: string, payload: unknown): void {
   mainWindow?.webContents.send(channel, payload);
+}
+
+function runUndoable(
+  ids: number[],
+  kind: UndoKind,
+  fields: UndoField[],
+  operation: (uniqueIds: number[]) => void | { createdTagId: number | null },
+  detail?: UndoDetail,
+): { undo: { id: number; kind: UndoKind; count: number; detail?: UndoDetail } | null } {
+  const uniqueIds = [...new Set(ids)];
+  if (!uniqueIds.length) return { undo: null };
+  const states = captureUndoState(uniqueIds, fields);
+  const result = operation(uniqueIds);
+  const createdTagId = result && typeof result === 'object' ? result.createdTagId : null;
+  const createdTagIds = createdTagId == null ? [] : [createdTagId];
+  const count = uniqueIds.length;
+  const id = undoStack.push({
+    kind,
+    count,
+    states,
+    createdTagIds,
+    at: Date.now(),
+    ...(detail ? { detail } : {}),
+  });
+  return { undo: { id, kind, count, ...(detail ? { detail } : {}) } };
 }
 
 function emitAiStatus(): void {
@@ -596,18 +626,36 @@ function registerIpc(): void {
     return updateBookmark(id, manualPatch);
   });
   ipcMain.handle('bookmarks:visit', (_e, id: number) => recordVisit(id));
-  ipcMain.handle('bookmarks:delete', (_e, id: number) => trashBookmarks([id]));
-  ipcMain.handle('bookmarks:deleteMany', (_e, ids: number[]) => trashBookmarks(ids));
+  ipcMain.handle('bookmarks:delete', (_e, id: number) =>
+    runUndoable([id], 'trash', ['deleted'], (ids) => trashBookmarks(ids)),
+  );
+  ipcMain.handle('bookmarks:deleteMany', (_e, ids: number[]) =>
+    runUndoable(ids, 'trash', ['deleted'], (uniqueIds) => trashBookmarks(uniqueIds)),
+  );
   ipcMain.handle('bookmarks:purge', (_e, ids: number[]) => purgeTrashedBookmarks(ids));
   ipcMain.handle('bookmarks:restore', (_e, ids: number[]) => restoreBookmarks(ids));
   ipcMain.handle('bookmarks:emptyTrash', () => emptyTrash());
   ipcMain.handle('bookmarks:trashCount', () => trashCount());
   ipcMain.handle('bookmarks:move', (_e, ids: number[], categoryId: number | null) =>
-    moveBookmarks(ids, categoryId),
+    runUndoable(ids, 'move', ['category'], (uniqueIds) => moveBookmarks(uniqueIds, categoryId)),
   );
-  ipcMain.handle('bookmarks:addTag', (_e, ids: number[], tag: string) => addTagToBookmarks(ids, tag));
-  ipcMain.handle('bookmarks:favoriteMany', (_e, ids: number[], fav: boolean) => setFavoriteMany(ids, fav));
-  ipcMain.handle('bookmarks:readStateMany', (_e, ids: number[], rs: ReadState) => setReadStateMany(ids, rs));
+  ipcMain.handle('bookmarks:addTag', (_e, ids: number[], tag: string) =>
+    runUndoable(ids, 'tag', ['tags'], (uniqueIds) => addTagToBookmarks(uniqueIds, tag)),
+  );
+  ipcMain.handle('bookmarks:favoriteMany', (_e, ids: number[], fav: boolean) =>
+    runUndoable(ids, 'favorite', ['favorite'], (uniqueIds) => setFavoriteMany(uniqueIds, fav), { favorite: fav }),
+  );
+  ipcMain.handle('bookmarks:readStateMany', (_e, ids: number[], rs: ReadState) =>
+    runUndoable(ids, 'readState', ['readState'], (uniqueIds) => setReadStateMany(uniqueIds, rs), { readState: rs }),
+  );
+  ipcMain.handle('undo:run', (_e, expectedId?: number) => {
+    const entry = undoStack.pop(expectedId);
+    if (!entry) return null;
+    const ids = restoreUndoState(entry.states, entry.createdTagIds);
+    broadcast('bookmarks:changed', { reason: 'undo' });
+    return { kind: entry.kind, count: ids.length, ids };
+  });
+  ipcMain.handle('undo:peek', () => undoStack.peek());
   ipcMain.handle('bookmarks:reenrich', (_e, id: number) => {
     updateBookmark(id, { aiState: 'pending' });
     enqueue(id);

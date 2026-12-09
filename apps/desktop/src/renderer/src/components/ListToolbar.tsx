@@ -84,7 +84,6 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
       cancelText: t('common.cancel'),
       onSubmit: async (tag) => {
         await checkedAction(() => tagSelected(tag));
-        message.success(t('toolbar.tagged'));
       },
     });
   };
@@ -139,7 +138,7 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
         ) : (
           <Space size={4}>
             <Dropdown disabled={batchBusy}
-              menu={{ items: moveItems, onClick: ({ key }) => void batch(() => moveSelected(Number(key) || null), '已移动所选收藏') }}
+              menu={{ items: moveItems, onClick: ({ key }) => void batch(() => moveSelected(Number(key) || null), '') }}
             >
               <Button disabled={batchBusy} type="text">
                 {t('toolbar.moveTo')}
@@ -159,13 +158,13 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
               { type: 'divider' },
               { key: 'trash', label: t('toolbar.delete'), danger: true },
             ], onClick: ({ key }) => {
-              if (key === 'star') void batch(() => favoriteSelected(true), lang === 'zh' ? '已星标所选收藏' : 'Added to favorites');
-              if (key === 'read') void batch(() => readSelected('read'), lang === 'zh' ? '已标记为已读' : 'Marked as read');
+              if (key === 'star') void batch(() => favoriteSelected(true), '');
+              if (key === 'read') void batch(() => readSelected('read'), '');
               if (key === 'reenrich') void batch(reenrichSelected, lang === 'zh' ? '已加入重新分析队列' : 'Queued for analysis');
               if (key === 'classify') void batch(classifySelected, '');
               if (key === 'classify-accept') void batch(() => decideSelectedClassification('accept'), '');
               if (key === 'classify-revert') void batch(() => decideSelectedClassification('revert'), '');
-              if (key === 'trash') void batch(trashSelected, lang === 'zh' ? '已移入回收站，可随时恢复' : 'Moved to trash');
+              if (key === 'trash') void batch(trashSelected, '');
             } }}><Button type="text" icon={<MoreOutlined />} aria-label={lang === 'zh' ? '更多批量操作' : 'More batch actions'} /></Dropdown>
           </Space>
         )}

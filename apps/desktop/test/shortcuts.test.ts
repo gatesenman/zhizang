@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { acceleratorFromKeyEvent, formatAccelerator, formatKeys, listKeyAction } from '../src/renderer/src/shortcuts';
+import { acceleratorFromKeyEvent, formatAccelerator, formatKeys, isEditableTarget, listKeyAction } from '../src/renderer/src/shortcuts';
 
 const event = (key: string, patch: Partial<{ ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }> = {}) => ({
   key,
@@ -34,12 +34,33 @@ test('列表快捷键：方向、打开、预览、删除、星标、重命名�
 });
 
 test('列表快捷键：Mod 映射平台修饰键', () => {
+  assert.equal(listKeyAction(event('z', { ctrlKey: true }), 'linux'), 'undo');
+  assert.equal(listKeyAction(event('Z', { metaKey: true }), 'darwin'), 'undo');
+  assert.equal(listKeyAction(event('z', { metaKey: true }), 'linux'), null);
   assert.equal(listKeyAction(event('a', { ctrlKey: true }), 'linux'), 'selectAll');
   assert.equal(listKeyAction(event('a', { metaKey: true }), 'darwin'), 'selectAll');
   assert.equal(listKeyAction(event('/', { ctrlKey: true }), 'linux'), 'shortcuts');
   assert.equal(listKeyAction(event('/', { metaKey: true }), 'darwin'), 'shortcuts');
   assert.equal(listKeyAction(event('a', { metaKey: true }), 'linux'), null);
   assert.equal(listKeyAction(event('a', { ctrlKey: true }), 'darwin'), null);
+});
+
+test('可编辑目标保留原生撤销快捷键', () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'Element');
+  class FakeElement {
+    constructor(private readonly editable: boolean) {}
+    closest(): FakeElement | null {
+      return this.editable ? this : null;
+    }
+  }
+  Object.defineProperty(globalThis, 'Element', { configurable: true, value: FakeElement });
+  try {
+    assert.equal(isEditableTarget(new FakeElement(true) as unknown as EventTarget), true);
+    assert.equal(isEditableTarget(new FakeElement(false) as unknown as EventTarget), false);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'Element', previous);
+    else Reflect.deleteProperty(globalThis, 'Element');
+  }
 });
 
 test('列表快捷键：拒绝冲突修饰键与未知键', () => {

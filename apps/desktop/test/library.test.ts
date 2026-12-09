@@ -16,7 +16,7 @@ import { initDb, getDb, createBookmark, updateBookmark, queryBookmarks, getBookm
   listCategories, createCategory, categoryCounts, moveCategory, trashBookmarks,
   restoreBookmarks, purgeTrashedBookmarks, setSnapshot, getSnapshot, recordVisit,
   saveBookmarkNotes, moveBookmarks, tagCounts, listTags, renameTag, deleteTag,
-  queryBookmarkIds, setFavoriteMany, setReadStateMany,
+  queryBookmarkIds, setFavoriteMany, setReadStateMany, captureUndoState, restoreUndoState,
   createSmartFolder, listSmartFolders, hashUrl, getSetting, setSetting, applyRemote,
   applyAutoClassification, acceptAutoClassification, revertAutoClassification,
   addTagToBookmarks, needsLocalClassification, changedSince } from '../src/main/db';
@@ -161,6 +161,110 @@ test('批量操作支持 5000 个筛选结果且保持整批更新', () => {
   assert.equal(queryBookmarkIds({ tag }).length, 0);
   assertFast(measure(() => restoreBookmarks(ids)), 'restoreBookmarks');
   assert.equal(queryBookmarkIds({ tag }).length, count);
+});
+
+test('撤销批量移动：恢复分类自动标记，保持标签来源和列表顺序', () => {
+  const source = createCategory('撤销移动源分类', null);
+  const target = createCategory('撤销移动目标分类', null);
+  const ids: number[] = [];
+  for (let index = 0; index < 150; index += 1) {
+    const bookmark = createBookmark({
+      url: `https://undo-move.example.test/${index}`,
+      title: `Undo move ${String(index).padStart(3, '0')}`,
+      categoryId: source.id,
+      tags: ['undo-move-user', 'undo-move-auto'],
+    });
+    ids.push(bookmark.id);
+    getDb().prepare('UPDATE bookmarks SET pinned = ?, auto_category = ?, sort_index = ?, created_at = ? WHERE id = ?')
+      .run(index % 4 === 0 ? 1 : 0, index % 3 === 0 ? 1 : 0, 150 - index, 1_700_000_000_000 + index, bookmark.id);
+  }
+  const autoTag = getDb().prepare('SELECT id FROM tags WHERE name = ?').get('undo-move-auto') as { id: number };
+  getDb().prepare("UPDATE bookmark_tags SET source = 'auto' WHERE tag_id = ?").run(autoTag.id);
+  const selectedIds = ids.slice(0, 100);
+  const before = selectedIds.map((id) => getBookmark(id)!);
+  const beforeTagLinks = selectedIds.map((id) => (
+    getDb().prepare('SELECT t.name, bt.source FROM bookmark_tags bt JOIN tags t ON t.id = bt.tag_id WHERE bt.bookmark_id = ? ORDER BY t.name')
+      .all(id) as { name: string; source: string }[]
+  ));
+  const beforeOrder = queryBookmarkIds({ ids, sort: 'manual' });
+  const snapshot = captureUndoState(selectedIds, ['category']);
+  moveBookmarks(selectedIds, target.id);
+  updateBookmark(selectedIds[0], { notes: '稍后编辑的笔记不应被分类撤销覆盖' });
+  const restored = restoreUndoState(snapshot);
+
+  assert.deepEqual(restored, selectedIds);
+  assert.deepEqual(
+    selectedIds.map((id) => {
+      const bookmark = getBookmark(id)!;
+      return { categoryId: bookmark.categoryId, autoCategory: bookmark.autoCategory };
+    }),
+    before.map((bookmark) => ({ categoryId: bookmark.categoryId, autoCategory: bookmark.autoCategory })),
+  );
+  assert.deepEqual(
+    selectedIds.map((id) => (
+      getDb().prepare('SELECT t.name, bt.source FROM bookmark_tags bt JOIN tags t ON t.id = bt.tag_id WHERE bt.bookmark_id = ? ORDER BY t.name')
+        .all(id) as { name: string; source: string }[]
+    )),
+    beforeTagLinks,
+  );
+  assert.equal(getBookmark(selectedIds[0])?.notes, '稍后编辑的笔记不应被分类撤销覆盖');
+  assert.deepEqual(queryBookmarkIds({ ids, sort: 'manual' }), beforeOrder);
+  assert.deepEqual(
+    captureUndoState([...selectedIds, ...Array.from({ length: 20_000 - selectedIds.length }, (_, i) => 10_000_000 + i)], ['tags'])
+      .map((state) => state.id),
+    selectedIds,
+  );
+});
+
+test('撤销可恢复删除、标签、星标和阅读状态，并跳过已清除记录', () => {
+  const deleted = createBookmark({ url: 'https://undo.example.test/deleted', title: 'Undo deleted' });
+  updateBookmark(deleted.id, { aiState: 'pending' });
+  getDb().prepare('UPDATE bookmarks SET updated_at = 1 WHERE id = ?').run(deleted.id);
+  const deletedSnapshot = captureUndoState([deleted.id], ['deleted']);
+  trashBookmarks([deleted.id]);
+  assert.equal(getBookmark(deleted.id)?.aiState, 'skipped');
+  assert.deepEqual(restoreUndoState(deletedSnapshot), [deleted.id]);
+  assert.equal(getBookmark(deleted.id)?.deletedAt, null);
+  assert.equal(getBookmark(deleted.id)?.aiState, 'pending');
+  assert.ok(getBookmark(deleted.id)!.updatedAt > 1);
+
+  const tagged = createBookmark({
+    url: 'https://undo.example.test/tagged',
+    title: 'Undo tag',
+    tags: ['undokepttag900'],
+  });
+  assert.equal(addTagToBookmarks([tagged.id], 'undokepttag900').createdTagId, null);
+  const keptTag = getDb().prepare('SELECT id FROM tags WHERE name = ?').get('undokepttag900') as { id: number };
+  getDb().prepare("UPDATE bookmark_tags SET source = 'auto' WHERE bookmark_id = ? AND tag_id = ?")
+    .run(tagged.id, keptTag.id);
+  const tagsSnapshot = captureUndoState([tagged.id], ['tags']);
+  const { createdTagId } = addTagToBookmarks([tagged.id], 'undotaguniq900');
+  assert.ok(createdTagId);
+  assert.deepEqual(queryBookmarkIds({ keyword: 'undotaguniq900' }), [tagged.id]);
+  restoreUndoState(tagsSnapshot, [createdTagId]);
+  assert.deepEqual(
+    getDb().prepare('SELECT tag_id AS tagId, source FROM bookmark_tags WHERE bookmark_id = ? ORDER BY tag_id')
+      .all(tagged.id),
+    [{ tagId: keptTag.id, source: 'auto' }],
+  );
+  assert.deepEqual(queryBookmarkIds({ keyword: 'undotaguniq900' }), []);
+  assert.equal(getDb().prepare('SELECT id FROM tags WHERE id = ?').get(createdTagId), undefined);
+
+  const stateful = createBookmark({ url: 'https://undo.example.test/stateful', title: 'Undo state' });
+  const stateSnapshot = captureUndoState([stateful.id], ['favorite', 'readState']);
+  setFavoriteMany([stateful.id], true);
+  setReadStateMany([stateful.id], 'read');
+  updateBookmark(stateful.id, { notes: '后续无关编辑' });
+  restoreUndoState(stateSnapshot);
+  assert.equal(getBookmark(stateful.id)?.favorite, false);
+  assert.equal(getBookmark(stateful.id)?.readState, 'unread');
+  assert.equal(getBookmark(stateful.id)?.notes, '后续无关编辑');
+
+  const purged = createBookmark({ url: 'https://undo.example.test/purged', title: 'Undo purged' });
+  const purgedSnapshot = captureUndoState([purged.id], ['deleted']);
+  trashBookmarks([purged.id]);
+  purgeTrashedBookmarks([purged.id]);
+  assert.deepEqual(restoreUndoState(purgedSnapshot), []);
 });
 
 test('标签：重命名修剪空格并刷新全文索引与收藏更新时间', () => {
