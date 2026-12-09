@@ -208,3 +208,9 @@ apps/desktop/src/
 - 新增 IPC：`window:minimize` / `window:toggleMaximize` / `window:close` / `window:isMaximized` / `window:popupMenu(x, y)` / `window:setChrome(lang, dark)`（语言或主题变化时重建菜单、更新窗口底色，并记入 settings 的 `ui_lang` / `ui_dark` 供下次启动使用）；事件 `window:maximized`、`menu:command`。preload 暴露为 `window.api.win.*` 与 `window.api.platform`。
 - 原次工具栏里的深色、语言按钮移入「视图」菜单。
 - 相关源码：`main/menu.ts`、`main/index.ts`、`preload/index.ts`、`components/WindowControls.tsx`、`App.tsx`、`styles.css`。测试：`test/menu.test.ts`。
+
+### 紧凑表格列表（#13）
+
+- 列表模式使用 28px 行高的表格，包含标题、域名、分类、标签与添加时间；标题支持 `title_asc` / `title_desc`（SQLite `NOCASE`），添加时间支持新旧排序。四个数据列可拖动调整宽度，双击恢复默认，宽度写入 localStorage。
+- 行支持 Shift 范围选择、Ctrl/Cmd 切换选择，表头复选框选择当前页；行上下文菜单、拖放与键盘打开预览保留。列在列表面板较窄时逐级收起，工具栏空间不足时将粘贴、展开详情、筛选和全选收纳到「更多」菜单。
+- 相关源码：`renderer/src/components/{BookmarkPanel,BookmarkTable,BookmarkItemParts,ListToolbar}.tsx`、`renderer/src/selection.ts`、`renderer/src/layout.ts`、`renderer/src/styles.css`、`main/db.ts`、`packages/shared/src/types.ts`、`renderer/src/i18n.tsx`。测试：`test/selection.test.ts`、`test/layout.test.ts`、`test/library.test.ts`。
