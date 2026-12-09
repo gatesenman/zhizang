@@ -251,6 +251,14 @@ apps/desktop/src/
 - 滚动锚点和已加载数量按 `${nav.type}:${nav.id ?? ''}|${view}` 保存在 renderer 会话内：记录首个可见收藏索引及相对行起点的像素偏移，切换导航/视图或从独立视图返回时恢复；恢复完成前忽略滚动事件，防止清空列表时的滚动钳制覆盖记忆。改变筛选、搜索或排序时回到顶部并清除对应记忆。定位收藏通过 store 的 `scrollRequest` 先滚动虚拟项再聚焦。
 - 相关源码：`main/db.ts`、`main/index.ts`、`preload/index.ts`、`renderer/src/store.ts`、`renderer/src/virtual-list.ts`、`renderer/src/useStableCallback.ts`、`renderer/src/App.tsx`、`renderer/src/components/{BookmarkPanel,BookmarkTable,ListToolbar}.tsx`。测试：`test/{library,store,virtual-list}.test.ts`。
 
+### 撤销批量操作（#22）
+
+- 主进程 `UndoStack` 只保留最近 20 步，ID 单调递增并仅在应用重启时清空。删除、移动、加标签、星标和阅读状态操作在执行前按操作字段捕获快照；撤销只恢复这些字段，避免覆盖后续无关编辑。
+- `undo:run(expectedId?)` 按最近一步恢复并返回 `{ kind, count, ids }`；`undo:peek` 返回栈顶摘要。删除、移动、加标签、星标和阅读状态 IPC 成功时返回 `{ undo: { id, kind, count, detail? } }`；其中 detail 用于区分星标开关和已读/未读。空 ID 列表不入栈；回收站恢复、永久删除和清空回收站本身不可撤销。
+- 数据库在单个事务中跳过已永久删除的收藏、恢复字段并将 `updated_at` 更新为当前时间；标签快照保留 `user` / `auto` 来源并同步 FTS。撤销新建标签时仅在没有任何关联后删除该标签；分类移动不修改列表排序字段。
+- 渲染层把每个撤销操作显示为可撤销 toast，按钮仅撤销产生该 toast 的 ID；若该操作已不是栈顶会提示“只能撤销最近一步操作”。Ctrl+Z（Windows/Linux）或 Cmd+Z（macOS）撤销最新一步；输入框等可编辑目标保留原生撤销，打开 Modal 或 Dropdown 时不处理。原生 Edit 菜单的 undo 角色不变。
+- 相关源码：`main/{db,undo,index}.ts`、`preload/index.ts`、`renderer/src/{store,shortcuts,App,i18n.tsx}`、`renderer/src/components/{UndoToast,BookmarkItemParts,Sidebar,ListToolbar}.tsx`。测试：`test/{library,undo,shortcuts}.test.ts`。
+
 ### 卡片封面裁切与无图占位（#17）
 
 - 卡片封面固定为 1.91:1。`coverFit()` 将有效尺寸且比例在 1.5–2.4（含边界）的横幅设为 `cover`；小于 160px 的图标、方形/竖图和超宽图使用居中 `contain`，无效尺寸使用占位。
@@ -269,6 +277,7 @@ apps/desktop/src/
 | 全局 | Ctrl/⌘+Shift+E | 导出 JSON |
 | 全局 | Ctrl/⌘+, | 设置 |
 | 全局 | Ctrl/⌘+F | 搜索收藏 |
+| 全局 | Ctrl/⌘+Z | 撤销上一步操作 |
 | 全局 | Ctrl/⌘+K | 命令面板 |
 | 全局 | Ctrl/⌘+1、Ctrl/⌘+2 | 卡片 / 列表视图 |
 | 全局 | Ctrl/⌘+B | 显示 / 隐藏侧栏 |

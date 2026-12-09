@@ -34,6 +34,7 @@ import { useI18n } from './i18n';
 import Splitter from './components/Splitter';
 import WindowControls from './components/WindowControls';
 import { useItemActions } from './components/BookmarkItemParts';
+import UndoToast from './components/UndoToast';
 import { LIST_PANE, SIDER_PANE, SIDER_COLLAPSED_KEY, loadPane, savePane } from './layout';
 import { applyClickSelection } from './selection';
 import { isEditableTarget, isInteractiveTarget, listKeyAction } from './shortcuts';
@@ -157,8 +158,8 @@ export default function App(): React.ReactElement {
     localStorage.setItem(SIDER_COLLAPSED_KEY, v ? '0' : '1');
     return !v;
   });
-  const keyActionsRef = useRef({ t, modal, runItemAction, toggleSider, closePreview });
-  keyActionsRef.current = { t, modal, runItemAction, toggleSider, closePreview };
+  const keyActionsRef = useRef({ t, modal, message, runItemAction, toggleSider, closePreview });
+  keyActionsRef.current = { t, modal, message, runItemAction, toggleSider, closePreview };
   const queryKeyword = useStore((s) => s.query.keyword);
   useEffect(() => { setKeyword(queryKeyword ?? ''); }, [queryKeyword]);
   const [linkProgress, setLinkProgress] = useState<{ checked: number; total: number } | null>(null);
@@ -302,6 +303,14 @@ export default function App(): React.ReactElement {
         .some((element) => getComputedStyle(element).display !== 'none');
       if (modalOpen || document.querySelector('.ant-dropdown:not(.ant-dropdown-hidden)')) return;
       const action = listKeyAction(e, window.api.platform);
+      if (action === 'undo') {
+        e.preventDefault();
+        void useStore.getState().undo().then((result) => {
+          if (result) runtime.message.success(runtime.t('undo.applied', { count: result.count }));
+          else runtime.message.info(runtime.t('undo.none'));
+        }).catch((error) => runtime.message.error(String(error instanceof Error ? error.message : error)));
+        return;
+      }
       if (useStore.getState().appView !== 'library') {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -439,7 +448,11 @@ export default function App(): React.ReactElement {
         if (state.selectedIds.length) {
           const selected = state.bookmarks.filter((bookmark) => pickedSetRef.current.has(bookmark.id));
           const favorite = !selected.every((bookmark) => bookmark.favorite);
-          void window.api.bookmarks.favoriteMany(state.selectedIds, favorite).then(() => state.loadBookmarks());
+          void window.api.bookmarks.favoriteMany(state.selectedIds, favorite).then((result) => {
+            const latest = useStore.getState();
+            latest.setUndoNotice(result.undo);
+            return latest.loadBookmarks();
+          }).catch((error) => runtime.message.error(String(error instanceof Error ? error.message : error)));
         } else if (current) {
           void state.toggleFavorite(current);
         }
@@ -620,6 +633,7 @@ export default function App(): React.ReactElement {
       onDragLeave={onExternalDragLeave}
       onDrop={onExternalDrop}
     >
+      <UndoToast />
       <div className={`zc-header ${window.api.platform === 'darwin' ? 'is-mac' : ''}`}>
         {window.api.platform !== 'darwin' && (
           <Tooltip title={lang === 'zh' ? '应用菜单' : 'Application menu'}>

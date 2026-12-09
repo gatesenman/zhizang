@@ -191,10 +191,10 @@ export default function Sidebar(): React.ReactElement {
     setExpanded(anyExpanded ? {} : Object.fromEntries(parentIds.map((id) => [id, true])));
 
   const dropMove = (categoryId: number | null) => async (ids: number[]) => {
-    await window.api.bookmarks.move(ids, categoryId);
+    const result = await window.api.bookmarks.move(ids, categoryId);
+    useStore.getState().setUndoNotice(result.undo);
     await Promise.all([useStore.getState().loadBookmarks(), loadCategories()]);
     useStore.getState().clearSelection();
-    message.success(t('sidebar.moved', { n: ids.length }));
   };
 
   const createCategory = async (): Promise<void> => {
