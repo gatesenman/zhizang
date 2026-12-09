@@ -37,9 +37,31 @@ type UndoInfo = { id: number; kind: UndoKind; count: number; detail?: UndoDetail
 type UndoableOperationResult = { undo: UndoInfo | null };
 type UndoRunResult = { kind: UndoKind; count: number; ids: number[] };
 type FetchReplacementResult = { replaced: number; missing: number[]; failed: { id: number; error: string }[] };
+type SyncRunResponse =
+  | { ok: true; pushed: number; pulled: number; serverTime: number }
+  | { ok: false; error: string };
+export type ActivityKind = 'enrich' | 'fetch' | 'links' | 'sync' | 'import';
+export type ActivityEntry = {
+  id: number;
+  key: string;
+  kind: ActivityKind;
+  level: 'info' | 'error';
+  message: string;
+  at: number;
+  bookmarkId?: number;
+  code?: string;
+  retryable: boolean;
+};
+export type ActivitySnapshot = {
+  enrich: { pending: number; total: number; paused: boolean };
+  links: { running: boolean; checked: number; total: number; dead: number };
+  sync: { running: boolean; lastAt: number | null; lastError: string };
+  recent: ActivityEntry[];
+};
 
 function on(channel: 'capture:status', cb: (payload: QuickCaptureStatus) => void): () => void;
 function on(channel: 'capture:reveal', cb: (payload: number) => void): () => void;
+function on(channel: 'activity:status', cb: (payload: ActivitySnapshot) => void): () => void;
 function on(channel: string, cb: (payload: any) => void): () => void;
 function on(channel: string, cb: (payload: any) => void): () => void {
   const listener = (_e: unknown, payload: any): void => cb(payload);
@@ -140,12 +162,19 @@ const api = {
     overview: () => ipcRenderer.invoke('stats:overview'),
   },
   sync: {
-    run: () => ipcRenderer.invoke('sync:run'),
+    run: (): Promise<SyncRunResponse> => ipcRenderer.invoke('sync:run'),
     status: () => ipcRenderer.invoke('sync:status'),
     lastAt: () => ipcRenderer.invoke('sync:lastAt'),
     getConfig: () => ipcRenderer.invoke('sync:getConfig'),
     setConfig: (cfg: { enabled?: boolean; intervalMin?: number }) =>
       ipcRenderer.invoke('sync:setConfig', cfg),
+  },
+  activity: {
+    get: (): Promise<ActivitySnapshot> => ipcRenderer.invoke('activity:get'),
+    setEnrichPaused: (paused: boolean): Promise<ActivitySnapshot> =>
+      ipcRenderer.invoke('activity:setEnrichPaused', paused),
+    retry: (entryId: number): Promise<{ ok: boolean }> => ipcRenderer.invoke('activity:retry', entryId),
+    clear: (): Promise<ActivitySnapshot> => ipcRenderer.invoke('activity:clear'),
   },
   capture: {
     getConfig: (): Promise<QuickCaptureConfig> => ipcRenderer.invoke('capture:getConfig'),

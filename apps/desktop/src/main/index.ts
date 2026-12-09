@@ -89,6 +89,7 @@ import {
 } from './db';
 import type { UndoField } from './db';
 import { UndoStack, type UndoDetail, type UndoKind } from './undo';
+import { ActivityLog, type ActivitySnapshot } from './activity';
 import type {
   ReadState,
   SmartFolderRule,
@@ -139,7 +140,18 @@ import {
   getBackendUrl,
   setBackendUrl,
 } from './license';
-import { runSync, getLastSyncAt, getSyncConfig, setSyncConfig, initAutoSync, isSyncPaused, setSyncPaused } from './sync';
+import {
+  runSync,
+  runSyncForIpc,
+  getLastSyncAt,
+  getSyncState,
+  onSyncStateChange,
+  getSyncConfig,
+  setSyncConfig,
+  initAutoSync,
+  isSyncPaused,
+  setSyncPaused,
+} from './sync';
 import { initAutoUpdate, checkForUpdates, getUpdateStatus, downloadUpdate } from './updater';
 
 // Portable builds keep data next to the executable; installers use Electron's AppData location.
@@ -163,6 +175,12 @@ let quitting = false;
 let trayMenuLang: MenuLang = 'zh';
 const queue = new TaskQueue(3);
 const undoStack = new UndoStack();
+const activityLog = new ActivityLog();
+let enrichmentBatchTotal = 0;
+let linkActivity = { running: false, checked: 0, total: 0, dead: 0 };
+let checkAllLinksPromise: Promise<{ checked: number; dead: number }> | null = null;
+let activityBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
+let lastActivityBroadcastAt = 0;
 
 const DEFAULT_LLM: LlmConfig = {
   provider: 'deepseek',
@@ -204,6 +222,45 @@ function broadcast(channel: string, payload: unknown): void {
   mainWindow?.webContents.send(channel, payload);
 }
 
+function activitySnapshot(): ActivitySnapshot {
+  const pending = queue.pending;
+  return {
+    enrich: {
+      pending,
+      total: pending ? enrichmentBatchTotal : 0,
+      paused: queue.paused,
+    },
+    links: { ...linkActivity },
+    sync: getSyncState(),
+    recent: activityLog.list(),
+  };
+}
+
+function sendActivitySnapshot(): void {
+  activityBroadcastTimer = null;
+  lastActivityBroadcastAt = Date.now();
+  broadcast('activity:status', activitySnapshot());
+}
+
+function emitActivity(): void {
+  const remaining = 250 - (Date.now() - lastActivityBroadcastAt);
+  if (remaining <= 0) {
+    if (activityBroadcastTimer) clearTimeout(activityBroadcastTimer);
+    sendActivitySnapshot();
+  } else if (!activityBroadcastTimer) {
+    activityBroadcastTimer = setTimeout(sendActivitySnapshot, remaining);
+  }
+}
+
+function pushActivity(entry: Parameters<ActivityLog['push']>[0]): void {
+  activityLog.push(entry);
+  emitActivity();
+}
+
+function resolveActivity(key: string): void {
+  if (activityLog.resolve(key)) emitActivity();
+}
+
 function runUndoable(
   ids: number[],
   kind: UndoKind,
@@ -231,7 +288,28 @@ function runUndoable(
 
 function emitAiStatus(): void {
   broadcast('ai:status', { counts: countByAiState(), pending: queue.pending });
+  emitActivity();
 }
+
+onSyncStateChange(() => {
+  const state = getSyncState();
+  if (state.running) {
+    emitActivity();
+    return;
+  }
+  if (state.lastError) {
+    pushActivity({
+      key: 'sync',
+      kind: 'sync',
+      level: 'error',
+      message: state.lastError,
+      retryable: true,
+    });
+  } else {
+    resolveActivity('sync');
+  }
+  emitActivity();
+});
 
 function normalizeClassifyRules(value: unknown): ClassifyRule[] {
   if (!Array.isArray(value)) throw new Error('规则格式无效');
@@ -346,6 +424,15 @@ async function enrichBookmark(id: number): Promise<void> {
         httpStatus: error instanceof HttpStatusError ? error.status : undefined,
         countAttempt: failure.code !== 'offline',
       });
+      pushActivity({
+        key: `fetch:${id}`,
+        kind: 'fetch',
+        level: 'error',
+        bookmarkId: id,
+        code: failure.code,
+        retryable: true,
+        message: uiLang() === 'en' ? `Fetch failed (${failure.code})` : `抓取失败（${failure.code}）`,
+      });
       const cfg = getLlmConfig();
       const aiConfigured = cfg.enabled && !!cfg.apiKey;
       if (getBookmark(id)) updateBookmark(id, { aiState: aiConfigured ? 'failed' : 'skipped' });
@@ -355,6 +442,7 @@ async function enrichBookmark(id: number): Promise<void> {
     const current = getBookmark(id);
     if (!current || current.deletedAt) return;
     recordFetchSuccess(id, { finalUrl: meta.finalUrl, httpStatus: meta.status });
+    resolveActivity(`fetch:${id}`);
     const patch = metadataPatch(current, meta);
     updateBookmark(id, patch);
 
@@ -373,13 +461,25 @@ async function enrichBookmark(id: number): Promise<void> {
           categoryId: latest.categoryId ?? categoryId,
           aiState: 'done',
         });
+        resolveActivity(`enrich:${id}`);
       } catch (error: any) {
         if (getBookmark(id)) updateBookmark(id, { aiState: 'failed' });
-        broadcast('toast', { type: 'error', message: `富化失败：${error?.message ?? error}` });
+        const errorMessage = String(error?.message ?? error);
+        const message = `富化失败：${errorMessage}`;
+        pushActivity({
+          key: `enrich:${id}`,
+          kind: 'enrich',
+          level: 'error',
+          bookmarkId: id,
+          retryable: true,
+          message: uiLang() === 'en' ? `Enrichment failed: ${errorMessage}` : message,
+        });
+        broadcast('toast', { type: 'error', message });
       }
     } else {
       updateBookmark(id, { aiState: 'skipped' });
       maybeAutoClassifyBookmark(id);
+      resolveActivity(`enrich:${id}`);
     }
   } finally {
     const updated = getBookmark(id);
@@ -392,7 +492,20 @@ const queuedIds = new Set<number>();
 function enqueue(id: number): void {
   if (queuedIds.has(id)) return;
   queuedIds.add(id);
-  queue.push(async () => { try { await enrichBookmark(id); } finally { queuedIds.delete(id); } });
+  enrichmentBatchTotal++;
+  queue.push(async () => {
+    try {
+      await enrichBookmark(id);
+    } finally {
+      queuedIds.delete(id);
+      setTimeout(() => {
+        if (queue.pending === 0) {
+          enrichmentBatchTotal = 0;
+          emitAiStatus();
+        }
+      }, 0);
+    }
+  });
   emitAiStatus();
 }
 
@@ -465,14 +578,29 @@ async function refreshDeadLinkStatus(ids: number[]): Promise<void> {
   await Promise.all(Array.from({ length: Math.min(4, targets.length) }, () => worker()));
 }
 
+function retryFetchBookmarks(ids: number[]): { queued: number } {
+  const retryIds = resetFetchRetry(classificationIds(ids));
+  for (const id of retryIds) {
+    const updated = getBookmark(id);
+    if (updated) broadcast('bookmark:updated', updated);
+    enqueue(id);
+  }
+  void refreshDeadLinkStatus(retryIds).catch((error) => console.error('Link retry check failed:', error));
+  if (retryIds.length) broadcast('bookmarks:changed', { reason: 'fetch-retry' });
+  return { queued: retryIds.length };
+}
+
 // 批量探活：并发受限，逐条更新并广播进度
-async function checkAllLinks(): Promise<{ checked: number; dead: number }> {
+function checkAllLinks(): Promise<{ checked: number; dead: number }> {
+  if (checkAllLinksPromise) return checkAllLinksPromise;
   const items = listLinkTargets();
   let checked = 0;
   let lastProgressAt = 0;
   let dead = 0;
   const concurrency = 6;
   let cursor = 0;
+  linkActivity = { running: true, checked: 0, total: items.length, dead: 0 };
+  emitActivity();
   const worker = async (): Promise<void> => {
     while (cursor < items.length) {
       const b = items[cursor++];
@@ -481,6 +609,8 @@ async function checkAllLinks(): Promise<{ checked: number; dead: number }> {
       if (status === 'dead') dead++;
       const updated = recordLinkCheck(b.id, { httpStatus: result.status, finalUrl: result.finalUrl });
       checked++;
+      linkActivity = { running: true, checked, total: items.length, dead };
+      emitActivity();
       // 进度事件节流：大库探活时不必每条都推一次，结束时必发最后一条。
       const now = Date.now();
       if (checked === items.length || now - lastProgressAt >= 200) {
@@ -490,8 +620,37 @@ async function checkAllLinks(): Promise<{ checked: number; dead: number }> {
       if (updated) broadcast('bookmark:updated', updated);
     }
   };
-  await Promise.all(Array.from({ length: concurrency }, () => worker()));
-  return { checked, dead };
+  const operation = Promise.all(Array.from({ length: concurrency }, () => worker()))
+    .then(() => ({ checked, dead }));
+  checkAllLinksPromise = operation.then((result) => {
+    linkActivity = { running: false, checked, total: items.length, dead };
+    const message = uiLang() === 'en'
+      ? `Link check complete: checked ${checked}, dead ${dead}`
+      : `探活完成：检查 ${checked} 条，失效 ${dead} 条`;
+    pushActivity({
+      key: 'links',
+      kind: 'links',
+      level: 'info',
+      message,
+      retryable: false,
+    });
+    return result;
+  }, (error) => {
+    linkActivity = { running: false, checked, total: items.length, dead };
+    pushActivity({
+      key: 'links',
+      kind: 'links',
+      level: 'error',
+      message: String((error as Error)?.message ?? error),
+      retryable: true,
+    });
+    throw error;
+  }).finally(() => {
+    linkActivity = { ...linkActivity, running: false };
+    checkAllLinksPromise = null;
+    emitActivity();
+  });
+  return checkAllLinksPromise;
 }
 
 // 完整静态化存档：抓正文 + 内联图片，存入 snapshots 表
@@ -629,7 +788,15 @@ async function addBatchUrls(urls: string[]): Promise<{ created: number; skipped:
   }
   if (createdN) {
     broadcast('bookmarks:changed', { reason: 'batch' });
-    broadcast('toast', { type: 'success', message: `批量导入完成：新增 ${createdN}，跳过 ${skipped}` });
+    const message = `批量导入完成：新增 ${createdN}，跳过 ${skipped}`;
+    pushActivity({
+      key: 'import',
+      kind: 'import',
+      level: 'info',
+      message,
+      retryable: false,
+    });
+    broadcast('toast', { type: 'success', message });
   }
   return { created: createdN, skipped };
 }
@@ -732,22 +899,19 @@ function registerIpc(): void {
   ipcMain.handle('bookmarks:deleteMany', (_e, ids: number[]) =>
     runUndoable(ids, 'trash', ['deleted'], (uniqueIds) => trashBookmarks(uniqueIds)),
   );
-  ipcMain.handle('bookmarks:purge', (_e, ids: number[]) => purgeTrashedBookmarks(ids));
+  ipcMain.handle('bookmarks:purge', (_e, ids: number[]) => {
+    purgeTrashedBookmarks(ids);
+    if (ids.length) broadcast('bookmarks:changed', { reason: 'purge' });
+  });
   ipcMain.handle('bookmarks:restore', (_e, ids: number[]) => restoreBookmarks(ids));
-  ipcMain.handle('bookmarks:emptyTrash', () => emptyTrash());
+  ipcMain.handle('bookmarks:emptyTrash', () => {
+    const count = emptyTrash();
+    if (count) broadcast('bookmarks:changed', { reason: 'empty-trash' });
+    return count;
+  });
   ipcMain.handle('bookmarks:trashCount', () => trashCount());
   ipcMain.handle('bookmarks:attentionCount', () => attentionCount());
-  ipcMain.handle('bookmarks:retryFetch', (_e, ids: number[]) => {
-    const retryIds = resetFetchRetry(classificationIds(ids));
-    for (const id of retryIds) {
-      const updated = getBookmark(id);
-      if (updated) broadcast('bookmark:updated', updated);
-      enqueue(id);
-    }
-    void refreshDeadLinkStatus(retryIds).catch((error) => console.error('Link retry check failed:', error));
-    if (retryIds.length) broadcast('bookmarks:changed', { reason: 'fetch-retry' });
-    return { queued: retryIds.length };
-  });
+  ipcMain.handle('bookmarks:retryFetch', (_e, ids: number[]) => retryFetchBookmarks(ids));
   ipcMain.handle('bookmarks:useArchive', async (_e, ids: number[]) => {
     const uniqueIds = classificationIds(ids);
     const missing = new Set<number>();
@@ -913,6 +1077,35 @@ function registerIpc(): void {
   // 批量粘贴导入：提取文本中全部 URL 入库
   ipcMain.handle('bookmarks:importPaste', (_e, text: string) => addBatchUrls(extractUrls(text)));
 
+  ipcMain.handle('activity:get', () => activitySnapshot());
+  ipcMain.handle('activity:setEnrichPaused', (_e, paused: boolean) => {
+    if (paused) queue.pause();
+    else queue.resume();
+    emitAiStatus();
+    return activitySnapshot();
+  });
+  ipcMain.handle('activity:retry', (_e, entryId: number) => {
+    const entry = activityLog.get(entryId);
+    if (!entry?.retryable) return { ok: false };
+    if ((entry.kind === 'enrich' || entry.kind === 'fetch') && entry.bookmarkId != null) {
+      return { ok: retryFetchBookmarks([entry.bookmarkId]).queued > 0 };
+    }
+    if (entry.kind === 'sync') {
+      void runSync().catch(() => undefined);
+      return { ok: true };
+    }
+    if (entry.kind === 'links') {
+      void checkAllLinks().catch(() => undefined);
+      return { ok: true };
+    }
+    return { ok: false };
+  });
+  ipcMain.handle('activity:clear', () => {
+    activityLog.clear();
+    emitActivity();
+    return activitySnapshot();
+  });
+
   // 右侧 AI 面板：自然语言检索/问答
   ipcMain.handle('ai:ask', (_e, question: string) => askBookmarks(question, getLlmConfig()));
 
@@ -939,7 +1132,7 @@ function registerIpc(): void {
   ipcMain.handle('stats:overview', () => statsOverview());
 
   // 云同步
-  ipcMain.handle('sync:run', () => runSync());
+  ipcMain.handle('sync:run', () => runSyncForIpc());
   ipcMain.handle('sync:status', () => ({ lastError: getSetting('sync_last_error') || '', backendUrl: getBackendUrl() }));
   ipcMain.handle('sync:lastAt', () => getLastSyncAt());
   ipcMain.handle('sync:getConfig', () => getSyncConfig());
@@ -1322,6 +1515,16 @@ function createWindow(): void {
 if (primaryInstance) app.whenReady().then(() => {
   app.setAppUserModelId('ai.zhicang.desktop');
   initDb();
+  const persistedSyncError = getSyncState().lastError;
+  if (persistedSyncError) {
+    pushActivity({
+      key: 'sync',
+      kind: 'sync',
+      level: 'error',
+      message: persistedSyncError,
+      retryable: true,
+    });
+  }
   nativeTheme.themeSource = storedThemeSource();
   configureQuickCapture(globalShortcut);
   registerIpc();

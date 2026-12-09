@@ -49,35 +49,92 @@ export interface SyncResult {
   serverTime: number;
 }
 
+export type SyncRunResponse =
+  | { ok: true; pushed: number; pulled: number; serverTime: number }
+  | { ok: false; error: string };
+
+export function toSyncRunResponse(result: SyncResult | null | undefined, fallbackError: string): SyncRunResponse {
+  if (
+    !result
+    || !Number.isFinite(result.pushed)
+    || !Number.isFinite(result.pulled)
+    || !Number.isFinite(result.serverTime)
+  ) {
+    return { ok: false, error: fallbackError || 'Sync failed' };
+  }
+  return { ok: true, ...result };
+}
+
 // 双向同步：把本地自上次同步以来的变更推送到云端，并拉取云端变更（last-write-wins）
 let running: Promise<SyncResult> | null = null;
+const syncStateListeners = new Set<() => void>();
+
+export function getSyncState(): { running: boolean; lastAt: number | null; lastError: string } {
+  const lastAt = getLastSyncAt();
+  return {
+    running: running !== null,
+    lastAt: lastAt > 0 ? lastAt : null,
+    lastError: getSetting('sync_last_error') || '',
+  };
+}
+
+export function onSyncStateChange(callback: () => void): () => void {
+  syncStateListeners.add(callback);
+  return () => syncStateListeners.delete(callback);
+}
+
+function emitSyncStateChange(): void {
+  for (const callback of syncStateListeners) {
+    try {
+      callback();
+    } catch {
+      // State observers must not interfere with synchronization.
+    }
+  }
+}
 
 // 手动同步与定时同步可能同时触发：复用进行中的那一次，避免并发推拉互相覆盖游标。
 export function runSync(transport: typeof fetch = netFetch): Promise<SyncResult> {
-  if (!running) running = doSync(transport).finally(() => { running = null; });
+  if (!running) {
+    running = doSync(transport).finally(() => {
+      running = null;
+      emitSyncStateChange();
+    });
+    emitSyncStateChange();
+  }
   return running;
 }
 
-async function doSync(transport: typeof fetch): Promise<SyncResult> {
-  const token = getLicenseToken();
-  if (!token || !getLicenseStatus().activated) throw new Error('未激活或许可证失效，无法同步');
-  const url = `${getBackendUrl().replace(/\/$/, '')}/sync`;
-  const post = async (since: number, items: SyncPushItem[]): Promise<SyncResponse> => {
-    const res = await transport(url, {
-      method: 'POST',
-      signal: AbortSignal.timeout(30000),
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ since, items }),
-    });
-    if (!res.ok) {
-      const t = await res.text().catch(() => '');
-      throw new Error(`同步失败 (${res.status}) ${t.slice(0, 120)}`);
-    }
-    const data = (await res.json()) as SyncResponse;
-    if (!data || !Array.isArray(data.items) || !Number.isFinite(data.serverTime)) throw new Error('同步响应格式无效，未更新同步游标');
-    return data;
-  };
+export async function runSyncForIpc(): Promise<SyncRunResponse> {
   try {
+    const result = await runSync() as SyncResult | null;
+    return toSyncRunResponse(result, getSetting('sync_last_error') || '');
+  } catch (error) {
+    return { ok: false, error: String((error as Error)?.message ?? error) };
+  }
+}
+
+async function doSync(transport: typeof fetch): Promise<SyncResult> {
+  try {
+    const token = getLicenseToken();
+    if (!token || !getLicenseStatus().activated) throw new Error('未激活或许可证失效，无法同步');
+    const url = `${getBackendUrl().replace(/\/$/, '')}/sync`;
+    const post = async (since: number, items: SyncPushItem[]): Promise<SyncResponse> => {
+      const res = await transport(url, {
+        method: 'POST',
+        signal: AbortSignal.timeout(30000),
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ since, items }),
+      });
+      if (!res.ok) {
+        const t = await res.text().catch(() => '');
+        throw new Error(`同步失败 (${res.status}) ${t.slice(0, 120)}`);
+      }
+      const data = (await res.json()) as SyncResponse;
+      if (!data || !Array.isArray(data.items) || !Number.isFinite(data.serverTime)) throw new Error('同步响应格式无效，未更新同步游标');
+      return data;
+    };
+
     const pullStart = getLastSyncAt();
     const local: SyncPushItem[] = changedSince(pushCursor());
     let pulled = 0;

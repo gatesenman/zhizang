@@ -52,6 +52,12 @@ AI 未启用或未配置 Key 时，主进程在元数据抓取后以本地规则
 
 抓取失败仍会按现有配置设置 `ai_state` 并允许无 AI 的本地自动整理，但不会发送 AI 富化失败提示；只有 AI 阶段错误仍使用原有提示。成功抓取会记录状态、HTTP 状态及有意义的最终跳转地址。`checkLink()` 返回 `{ status, finalUrl, error? }`，`findArchiveSnapshot(url)` 查询 Wayback 可用存档，UI 可在「需要处理」中批量重试或替换 URL。
 
+### 队列暂停与后台活动（#24）
+
+`TaskQueue.pause()` 阻止开始新的富化任务，已经运行的任务会完成；`resume()` 继续排队任务，`pending` 仍包含排队与运行中的任务。导入期间状态栏显示已完成/总数，暂停时显示剩余数；队列清空后本批总数归零。
+
+后台活动记录最近的抓取失败码与 AI 富化错误，可从活动面板定位收藏并重试。抓取失败记录不弹 toast，避免定时重试期间重复打扰；AI 错误保留原有 toast。抓取成功和 AI 成功分别移除同一收藏对应的错误活动。同步活动错误由同步状态生命周期维护，直到后续成功同步。
+
 `fetchSiteMeta()` 返回解析后的元数据、HTTP `status` 与 `finalUrl`，并在响应非成功时抛出 `HttpStatusError`；相对元数据 URL 以最终跳转地址为基准。真实 Electron 检查发现 `net.fetch` 的 `Response.url` 未反映跳转目标，且 `redirect: 'manual'` 会取消请求；因此页面抓取和链接检查改用 Electron `net.request`，在 `redirect` 事件中显式跟随并记录最终地址。
 
 ### enrich.ts 导出函数

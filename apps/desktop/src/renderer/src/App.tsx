@@ -35,6 +35,7 @@ import Splitter from './components/Splitter';
 import WindowControls from './components/WindowControls';
 import { useItemActions } from './components/BookmarkItemParts';
 import UndoToast from './components/UndoToast';
+import StatusBar from './components/StatusBar';
 import { LIST_PANE, SIDER_PANE, SIDER_COLLAPSED_KEY, loadPane, savePane } from './layout';
 import { applyClickSelection } from './selection';
 import { isEditableTarget, isInteractiveTarget, listKeyAction } from './shortcuts';
@@ -86,6 +87,7 @@ export default function App(): React.ReactElement {
   const license = useStore((s) => s.license);
   const applyUpdatedBookmark = useStore((s) => s.applyUpdatedBookmark);
   const setAiStatus = useStore((s) => s.setAiStatus);
+  const setActivity = useStore((s) => s.setActivity);
   const loadBookmarks = useStore((s) => s.loadBookmarks);
   const loadCategories = useStore((s) => s.loadCategories);
   const runSync = useStore((s) => s.runSync);
@@ -161,8 +163,6 @@ export default function App(): React.ReactElement {
   keyActionsRef.current = { t, modal, message, runItemAction, toggleSider, closePreview };
   const queryKeyword = useStore((s) => s.query.keyword);
   useEffect(() => { setKeyword(queryKeyword ?? ''); }, [queryKeyword]);
-  const [linkProgress, setLinkProgress] = useState<{ checked: number; total: number } | null>(null);
-
   useEffect(() => {
     init().then(async () => { setTrial((await window.api.settings.get('local_mode')) === '1'); }).catch((e) => setInitError(String(e?.message ?? e))).finally(() => setInitializing(false));
     // 批量富化 / 探活 / 导入时主进程会连续推送大量事件；当前行即时更新，
@@ -182,16 +182,10 @@ export default function App(): React.ReactElement {
       scheduleRefresh();
     });
     const offAi = window.api.on('ai:status', (s) => setAiStatus(s));
+    const offActivity = window.api.on('activity:status', (activity) => setActivity(activity));
     const offToast = window.api.on('toast', (toast: { type: string; message: string }) => {
       if (toast.type === 'error') message.error(toast.message);
       else message.info(toast.message);
-    });
-    const offLinks = window.api.on('links:progress', (p: { checked: number; total: number }) => {
-      setLinkProgress(p);
-      if (p.checked >= p.total) {
-        setTimeout(() => setLinkProgress(null), 1500);
-        void loadBookmarks();
-      }
     });
     const offChanged = window.api.on('bookmarks:changed', scheduleRefresh);
     const offCapture = window.api.on('capture:reveal', (id) => {
@@ -205,8 +199,8 @@ export default function App(): React.ReactElement {
     return () => {
       offUpd();
       offAi();
+      offActivity();
       offToast();
-      offLinks();
       offChanged();
       offCapture();
       if (refreshTimer) clearTimeout(refreshTimer);
@@ -569,12 +563,12 @@ export default function App(): React.ReactElement {
   };
 
   const doSync = async (): Promise<void> => {
-    if (!license.activated) {
-      message.warning(t('header.syncNeedActivate'));
-      return;
+    try {
+      const result = await runSync();
+      if (result) message.success(t('header.syncDone', { pushed: result.pushed, pulled: result.pulled }));
+    } catch (error) {
+      message.error(String((error as Error)?.message ?? error));
     }
-    const r = await runSync();
-    if (r) message.success(t('header.syncDone', { pushed: r.pushed, pulled: r.pulled }));
   };
 
   const showAbout = async (): Promise<void> => {
@@ -690,11 +684,6 @@ export default function App(): React.ReactElement {
         />
         <div style={{ flex: 1 }} />
         <Space>
-          {linkProgress && (
-            <Tag icon={<LinkOutlined />} color="blue">
-              {t('header.linkProbe', { checked: linkProgress.checked, total: linkProgress.total })}
-            </Tag>
-          )}
           {processing > 0 && (
             <Tooltip title={t('header.aiProcessing', { n: processing })}>
               <Tag icon={<RobotOutlined spin />} color="processing">
@@ -874,7 +863,7 @@ export default function App(): React.ReactElement {
         )}
       </div>
 
-      <footer className="zc-statusbar"><span><i className="zc-status-dot" />{lang === 'zh' ? 'SQLite · 本地存储' : 'SQLite · Local storage'}</span><span>{processing > 0 ? `AI · ${processing}` : (lang === 'zh' ? '就绪' : 'Ready')}</span><span style={{ marginLeft: 'auto' }}>Ctrl K · {lang === 'zh' ? '命令面板' : 'Commands'}<span style={{ marginLeft: 18 }}>Ctrl N · {lang === 'zh' ? '新增收藏' : 'New bookmark'}</span></span></footer>
+      <StatusBar />
       {externalLinkDragging && <div className="zc-drop-overlay"><span>{t('capture.dropHint')}</span></div>}
 
       {/* 其余按需弹窗：Onboarding 仍为模态层。 */}
