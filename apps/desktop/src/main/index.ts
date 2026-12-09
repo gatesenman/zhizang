@@ -4,10 +4,20 @@ import { saveFullBackup, restoreFullBackup } from './backup';
 import { validateLlmConfig, normalizeApiBase } from './service-url';
 import { netFetch } from './net-fetch';
 import { askBookmarks } from './assistant';
-import { app, BrowserWindow, ipcMain, shell, dialog, screen, Menu, nativeTheme, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, ipcMain, shell, dialog, screen, Menu, nativeTheme, clipboard, globalShortcut, Notification, Tray, type MenuItemConstructorOptions } from 'electron';
 import { buildMenu, type MenuLang, type MenuNode } from './menu';
+import { buildTrayMenu } from './tray';
+import {
+  configureQuickCapture,
+  DEFAULT_QUICK_CAPTURE,
+  extractUrl,
+  getQuickCaptureStatus,
+  registerQuickCapture,
+  type QuickCaptureStatus,
+} from './quick-capture';
 import { MIN_WINDOW, parseWindowState, resolveWindowState } from './window-state';
 import { join } from 'path';
+import { pathToFileURL } from 'node:url';
 import { readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { randomBytes } from 'crypto';
 import type { BookmarkQuery, LlmConfig } from '@zhicang/shared';
@@ -93,7 +103,7 @@ import {
   getBackendUrl,
   setBackendUrl,
 } from './license';
-import { runSync, getLastSyncAt, getSyncConfig, setSyncConfig, initAutoSync } from './sync';
+import { runSync, getLastSyncAt, getSyncConfig, setSyncConfig, initAutoSync, isSyncPaused, setSyncPaused } from './sync';
 import { initAutoUpdate, checkForUpdates, getUpdateStatus, downloadUpdate } from './updater';
 
 // Portable builds keep data next to the executable; installers use Electron's AppData location.
@@ -112,6 +122,9 @@ const primaryInstance = app.requestSingleInstanceLock();
 if (!primaryInstance) app.quit();
 
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let quitting = false;
+let trayMenuLang: MenuLang = 'zh';
 const queue = new TaskQueue(3);
 
 const DEFAULT_LLM: LlmConfig = {
@@ -259,6 +272,7 @@ async function addBookmarkFromExternal(input: {
   description?: string;
   html?: string;
   tags?: string[];
+  source?: 'browser' | 'quick';
 }): Promise<{ id: number; created: boolean; title: string }> {
   let b: Bookmark;
   try {
@@ -282,8 +296,83 @@ async function addBookmarkFromExternal(input: {
   }
   broadcast('bookmark:updated', b);
   broadcast('bookmarks:changed', { reason: 'external' });
-  broadcast('toast', { type: 'success', message: `已从浏览器收藏：${b.title}` });
+  const message = input.source === 'quick'
+    ? (getSetting('ui_lang') === 'en' ? `Quickly saved: ${b.title}` : `已快速收藏：${b.title}`)
+    : `已从浏览器收藏：${b.title}`;
+  broadcast('toast', { type: 'success', message });
   return { id: b.id, created: true, title: b.title };
+}
+
+const QUICK_CAPTURE_KEY = 'quick_capture_shortcut';
+const CLOSE_TO_TRAY_KEY = 'close_to_tray';
+
+function uiLang(): MenuLang {
+  return getSetting('ui_lang') === 'en' ? 'en' : 'zh';
+}
+
+function showNotification(body: string, onClick?: () => void): void {
+  if (!Notification.isSupported()) return;
+  const notification = new Notification({
+    title: uiLang() === 'en' ? 'ZhiCang' : '智藏 ZhiCang',
+    body,
+  });
+  if (onClick) notification.on('click', onClick);
+  notification.show();
+}
+
+function showMainWindow(): void {
+  if (!mainWindow) createWindow();
+  if (mainWindow?.isMinimized()) mainWindow.restore();
+  mainWindow?.show();
+  mainWindow?.focus();
+}
+
+function revealBookmarkFromNotification(id: number): void {
+  showMainWindow();
+  const win = mainWindow;
+  if (!win) return;
+  const send = (): void => {
+    if (!win.isDestroyed()) win.webContents.send('capture:reveal', id);
+  };
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send);
+  else send();
+}
+
+async function captureClipboardLink(): Promise<void> {
+  const lang = uiLang();
+  try {
+    const url = extractUrl(clipboard.readText());
+    if (!url) {
+      showNotification(lang === 'en' ? 'No link on the clipboard.' : '剪贴板中没有链接');
+      return;
+    }
+    const result = await addBookmarkFromExternal({ url, source: 'quick' });
+    const body = lang === 'en'
+      ? (result.created ? `Saved: ${result.title}` : `Already saved: ${result.title}`)
+      : (result.created ? `已收藏：${result.title}` : `已存在：${result.title}`);
+    showNotification(body, () => revealBookmarkFromNotification(result.id));
+  } catch (error) {
+    const detail = String((error as Error)?.message ?? error);
+    if (detail.includes('回收站')) {
+      showNotification(lang === 'en'
+        ? 'This link is in the Trash. Restore it in the app before saving again.'
+        : detail);
+    } else if (detail.includes('收藏失败')) {
+      showNotification(lang === 'en' ? 'Unable to save this link.' : detail);
+    } else {
+      showNotification(lang === 'en' ? `Unable to save this link: ${detail}` : `快速收藏失败：${detail}`);
+    }
+  }
+}
+
+function broadcastQuickCaptureStatus(status: QuickCaptureStatus): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  const send = (): void => {
+    if (!win.isDestroyed()) win.webContents.send('capture:status', status);
+  };
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', send);
+  else send();
 }
 
 async function addBatchUrls(urls: string[]): Promise<{ created: number; skipped: number }> {
@@ -476,9 +565,31 @@ function registerIpc(): void {
   ipcMain.handle('sync:status', () => ({ lastError: getSetting('sync_last_error') || '', backendUrl: getBackendUrl() }));
   ipcMain.handle('sync:lastAt', () => getLastSyncAt());
   ipcMain.handle('sync:getConfig', () => getSyncConfig());
-  ipcMain.handle('sync:setConfig', (_e, cfg: { enabled?: boolean; intervalMin?: number }) =>
-    setSyncConfig(cfg),
-  );
+  ipcMain.handle('sync:setConfig', (_e, cfg: { enabled?: boolean; intervalMin?: number }) => {
+    const config = setSyncConfig(cfg);
+    rebuildTrayMenu();
+    return config;
+  });
+
+  ipcMain.handle('capture:getConfig', () => ({
+    shortcut: getSetting(QUICK_CAPTURE_KEY) ?? DEFAULT_QUICK_CAPTURE,
+    defaultShortcut: DEFAULT_QUICK_CAPTURE,
+    status: getQuickCaptureStatus(),
+    closeToTray: getSetting(CLOSE_TO_TRAY_KEY) === '1',
+  }));
+  ipcMain.handle('capture:setShortcut', (_e, accelerator: string) => {
+    if (typeof accelerator !== 'string') throw new Error('快捷键格式无效');
+    const status = registerQuickCapture(accelerator, captureClipboardLink);
+    if (status.ok) setSetting(QUICK_CAPTURE_KEY, accelerator);
+    broadcastQuickCaptureStatus(status);
+    rebuildTrayMenu();
+    return status;
+  });
+  ipcMain.handle('capture:setCloseToTray', (_e, enabled: boolean) => {
+    const value = !!enabled;
+    setSetting(CLOSE_TO_TRAY_KEY, value ? '1' : '0');
+    return value;
+  });
 
   // 设置 / 大模型
   ipcMain.handle('settings:testLlm', async (_e, cfg: LlmConfig) => {
@@ -699,7 +810,49 @@ function toMenuOptions(nodes: MenuNode[]): MenuItemConstructorOptions[] {
 }
 
 function installMenu(lang: MenuLang): void {
+  trayMenuLang = lang;
   Menu.setApplicationMenu(Menu.buildFromTemplate(toMenuOptions(buildMenu(lang, IS_MAC))));
+  rebuildTrayMenu();
+}
+
+function rebuildTrayMenu(): void {
+  if (!tray) return;
+  const items = buildTrayMenu(trayMenuLang, {
+    syncPaused: isSyncPaused(),
+    autoSyncEnabled: getSyncConfig().enabled,
+    shortcut: getSetting(QUICK_CAPTURE_KEY) ?? '',
+  });
+  tray.setContextMenu(Menu.buildFromTemplate(items.map((item) => {
+    if (item.type === 'separator') return { type: 'separator' };
+    const label = item.acceleratorDisplay ? `${item.label} (${item.acceleratorDisplay})` : item.label;
+    const click = (): void => {
+      if (item.id === 'show') showMainWindow();
+      else if (item.id === 'quickCapture') void captureClipboardLink();
+      else if (item.id === 'pauseSync') {
+        setSyncPaused(!isSyncPaused());
+        rebuildTrayMenu();
+      } else if (item.id === 'quit') {
+        quitting = true;
+        app.quit();
+      }
+    };
+    return item.type === 'checkbox'
+      ? { label, type: 'checkbox', checked: item.checked, enabled: item.enabled, click }
+      : { label, enabled: item.enabled, click };
+  })));
+}
+
+function createTray(): void {
+  try {
+    tray = new Tray(join(app.getAppPath(), 'resources/tray.png'));
+    tray.setToolTip('智藏 ZhiCang');
+    tray.on('click', showMainWindow);
+    tray.on('double-click', showMainWindow);
+    rebuildTrayMenu();
+  } catch (error) {
+    tray = null;
+    console.error('System tray is unavailable:', error);
+  }
 }
 
 function createWindow(): void {
@@ -726,6 +879,22 @@ function createWindow(): void {
     },
   });
 
+  const applicationUrl = new URL(
+    process.env.ELECTRON_RENDERER_URL ?? pathToFileURL(join(__dirname, '../renderer/index.html')).href,
+  );
+  mainWindow.webContents.on('will-navigate', (event, target) => {
+    try {
+      const targetUrl = new URL(target);
+      if (
+        targetUrl.protocol === applicationUrl.protocol
+        && targetUrl.host === applicationUrl.host
+        && targetUrl.pathname === applicationUrl.pathname
+      ) return;
+    } catch {
+      // Invalid and non-application URLs are blocked below.
+    }
+    event.preventDefault();
+  });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-attach-webview', (_event, preferences) => {
     delete preferences.preload;
@@ -758,9 +927,13 @@ function createWindow(): void {
   const sendMaximized = (): void => { if (!win.isDestroyed()) win.webContents.send('window:maximized', win.isMaximized()); };
   win.on('maximize', () => { scheduleSave(); sendMaximized(); });
   win.on('unmaximize', () => { scheduleSave(); sendMaximized(); });
-  win.on('close', () => {
+  win.on('close', (event) => {
     if (saveTimer) clearTimeout(saveTimer);
     saveState();
+    if (!IS_MAC && !quitting && tray && getSetting(CLOSE_TO_TRAY_KEY) === '1') {
+      event.preventDefault();
+      win.hide();
+    }
   });
 
   mainWindow.on('closed', () => {
@@ -772,9 +945,28 @@ if (primaryInstance) app.whenReady().then(() => {
   app.setAppUserModelId('ai.zhicang.desktop');
   initDb();
   nativeTheme.themeSource = storedThemeSource();
+  configureQuickCapture(globalShortcut);
   registerIpc();
   installMenu(getSetting('ui_lang') === 'en' ? 'en' : 'zh');
   createWindow();
+  createTray();
+  const storedShortcut = getSetting(QUICK_CAPTURE_KEY);
+  const shortcut = storedShortcut == null ? DEFAULT_QUICK_CAPTURE : storedShortcut;
+  if (storedShortcut == null) setSetting(QUICK_CAPTURE_KEY, DEFAULT_QUICK_CAPTURE);
+  const captureStatus = registerQuickCapture(shortcut, captureClipboardLink);
+  rebuildTrayMenu();
+  broadcastQuickCaptureStatus(captureStatus);
+  if (!captureStatus.ok) {
+    const label = shortcut.replace(/CommandOrControl|CmdOrCtrl/g, process.platform === 'darwin' ? 'Cmd' : 'Ctrl');
+    const message = uiLang() === 'en'
+      ? (captureStatus.error === 'conflict'
+        ? `Global shortcut ${label} is already in use. Change it in Settings > Shortcuts.`
+        : `Unable to register global shortcut ${label}. Change it in Settings > Shortcuts.`)
+      : (captureStatus.error === 'conflict'
+        ? `全局快捷键 ${label} 被占用，请到 设置 › 快捷键 修改`
+        : `无法注册全局快捷键 ${label}，请到 设置 › 快捷键 修改`);
+    showNotification(message);
+  }
   startBridgeServer();
   queue.setConcurrency(getLlmConfig().concurrency || 3);
   setTimeout(resumePending, 1500);
@@ -798,4 +990,8 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', () => stopBridge());
+app.on('before-quit', () => {
+  quitting = true;
+  stopBridge();
+});
+app.on('will-quit', () => globalShortcut.unregisterAll());

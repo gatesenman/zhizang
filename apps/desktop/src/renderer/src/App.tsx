@@ -23,7 +23,7 @@ import {
   DeploymentUnitOutlined,
   CloseOutlined,
 } from '@ant-design/icons';
-import Sidebar from './components/Sidebar';
+import Sidebar, { CAT_MIME, DND_MIME } from './components/Sidebar';
 import BookmarkPanel from './components/BookmarkPanel';
 import ListToolbar from './components/ListToolbar';
 import WebPreview from './components/WebPreview';
@@ -37,6 +37,7 @@ import { useItemActions } from './components/BookmarkItemParts';
 import { LIST_PANE, SIDER_PANE, SIDER_COLLAPSED_KEY, loadPane, savePane } from './layout';
 import { applyClickSelection } from './selection';
 import { isEditableTarget, isInteractiveTarget, listKeyAction } from './shortcuts';
+import { extractUrl } from '@zhicang/shared/quick-capture';
 
 // 弹窗/视图按需懒加载，避免非活动功能进入首屏代码块。
 const SettingsView = lazy(() => import('./components/SettingsView'));
@@ -57,6 +58,16 @@ function focusBookmark(id: number): void {
       element?.focus({ preventScroll: true });
     });
   });
+}
+
+function hasExternalLinkData(dataTransfer: DataTransfer): boolean {
+  const types = Array.from(dataTransfer.types);
+  if (types.includes(DND_MIME) || types.includes(CAT_MIME)) return false;
+  return types.includes('text/uri-list') || types.includes('text/plain');
+}
+
+function isWebviewDropTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('webview') != null;
 }
 
 export default function App(): React.ReactElement {
@@ -100,6 +111,8 @@ export default function App(): React.ReactElement {
   const bookmarks = useStore((s) => s.bookmarks);
   const listScrollPosition = useRef(0);
   const previousAppView = useRef<AppView>(appView);
+  const externalDragDepth = useRef(0);
+  const [externalLinkDragging, setExternalLinkDragging] = useState(false);
   useLayoutEffect(() => {
     if (previousAppView.current !== 'library' && appView === 'library') {
       const listScroll = document.querySelector<HTMLElement>('.zc-list-scroll');
@@ -177,17 +190,84 @@ export default function App(): React.ReactElement {
       }
     });
     const offChanged = window.api.on('bookmarks:changed', scheduleRefresh);
+    const offCapture = window.api.on('capture:reveal', (id) => {
+      void useStore.getState().revealBookmark(id)
+        .then(() => useStore.getState().setAppView('library'))
+        .catch((error) => message.error(String((error as Error)?.message ?? error)));
+    });
     return () => {
       offUpd();
       offAi();
       offToast();
       offLinks();
       offChanged();
+      offCapture();
       if (refreshTimer) clearTimeout(refreshTimer);
     };
     // 仅挂载时初始化一次（注册 IPC 监听与快捷键），依赖刻意留空。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const clearExternalDrag = (): void => {
+    externalDragDepth.current = 0;
+    setExternalLinkDragging(false);
+  };
+  const onExternalDragEnter = (event: React.DragEvent<HTMLDivElement>): void => {
+    if (isWebviewDropTarget(event.target)) {
+      clearExternalDrag();
+      return;
+    }
+    if (!hasExternalLinkData(event.dataTransfer)) return;
+    event.preventDefault();
+    externalDragDepth.current += 1;
+    setExternalLinkDragging(true);
+  };
+  const onExternalDragOver = (event: React.DragEvent<HTMLDivElement>): void => {
+    if (isWebviewDropTarget(event.target)) {
+      clearExternalDrag();
+      return;
+    }
+    if (!hasExternalLinkData(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    setExternalLinkDragging(true);
+  };
+  const onExternalDragLeave = (event: React.DragEvent<HTMLDivElement>): void => {
+    if (!event.relatedTarget || !event.currentTarget.contains(event.relatedTarget as Node)) {
+      clearExternalDrag();
+      return;
+    }
+    if (!hasExternalLinkData(event.dataTransfer)) return;
+    externalDragDepth.current = Math.max(0, externalDragDepth.current - 1);
+    if (externalDragDepth.current === 0) setExternalLinkDragging(false);
+  };
+  const onExternalDrop = (event: React.DragEvent<HTMLDivElement>): void => {
+    if (isWebviewDropTarget(event.target)) {
+      event.preventDefault();
+      clearExternalDrag();
+      return;
+    }
+    if (!hasExternalLinkData(event.dataTransfer)) {
+      clearExternalDrag();
+      return;
+    }
+    event.preventDefault();
+    clearExternalDrag();
+    const uri = event.dataTransfer.getData('text/uri-list')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line && !line.startsWith('#'));
+    const url = extractUrl(uri || event.dataTransfer.getData('text/plain'));
+    if (!url) {
+      message.warning(t('capture.noLink'));
+      return;
+    }
+    void useStore.getState().addBookmark({ url }).then((result) => {
+      if (result.trashed) message.warning(t('capture.dropTrashed'));
+      else if (result.duplicate) message.info(t('capture.dropExists'));
+      else message.success(t('capture.dropAdded'));
+    }).catch(() => message.error(t('capture.dropFailed')));
+  };
 
   const searchRef = useRef<InputRef>(null);
   const openSettings = (tab = 'general'): void => setAppView('settings', tab);
@@ -494,7 +574,13 @@ export default function App(): React.ReactElement {
   const processing = (aiStatus.counts.processing ?? 0) + (aiStatus.counts.pending ?? 0);
 
   return (
-    <div className={`zc-shell ${dark ? 'zc-dark' : ''}`}>
+    <div
+      className={`zc-shell ${dark ? 'zc-dark' : ''}`}
+      onDragEnter={onExternalDragEnter}
+      onDragOver={onExternalDragOver}
+      onDragLeave={onExternalDragLeave}
+      onDrop={onExternalDrop}
+    >
       <div className={`zc-header ${window.api.platform === 'darwin' ? 'is-mac' : ''}`}>
         {window.api.platform !== 'darwin' && (
           <Tooltip title={lang === 'zh' ? '应用菜单' : 'Application menu'}>
@@ -737,6 +823,7 @@ export default function App(): React.ReactElement {
       </div>
 
       <footer className="zc-statusbar"><span><i className="zc-status-dot" />{lang === 'zh' ? 'SQLite · 本地存储' : 'SQLite · Local storage'}</span><span>{processing > 0 ? `AI · ${processing}` : (lang === 'zh' ? '就绪' : 'Ready')}</span><span style={{ marginLeft: 'auto' }}>Ctrl K · {lang === 'zh' ? '命令面板' : 'Commands'}<span style={{ marginLeft: 18 }}>Ctrl N · {lang === 'zh' ? '新增收藏' : 'New bookmark'}</span></span></footer>
+      {externalLinkDragging && <div className="zc-drop-overlay"><span>{t('capture.dropHint')}</span></div>}
 
       {/* 其余按需弹窗：Onboarding 仍为模态层。 */}
       <Suspense fallback={null}>

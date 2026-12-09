@@ -39,6 +39,7 @@ apps/desktop/src/
 | `smart` | `list / create / remove`（智能文件夹） |
 | `stats` | `overview`（统计热力图） |
 | `sync` | `run / lastAt`（手动云同步）、`getConfig / setConfig`（自动同步开关与间隔） |
+| `capture` | `getConfig / setShortcut / setCloseToTray`（全局快速收藏与关闭到托盘） |
 | `ai` | `status / ask`（AI 面板检索/问答） |
 | `graph` | `getConfig / setConfig`（嵌入配置）、`status`（向量统计+模式）、`data(opts)`（构建并返回图谱）、`docsForEmbedding`（取待嵌入文本，供渲染层本地模型用）、`storeVectors(items, model)` / `clearVectors`（向量增删）、`buildApi`（主进程用 API 批量算向量，带 `graph:progress` 事件）、`search(q, k)`（lexical/api 检索）、`searchByVector(vec, k)`（local 模式：渲染层算好查询向量后稠密检索） |
 | `bridge` | `status`（桥接服务状态，含端口与访问令牌）、`resetToken`（重置令牌，旧令牌立即失效） |
@@ -46,7 +47,7 @@ apps/desktop/src/
 | `license` | `status / activate / deactivate / deviceId / getBackendUrl / setBackendUrl` |
 | `io` | `importHtml / importJson / importCsv / importYaml / exportHtml / exportJson` |
 | `app` | `version`（当前版本）、`checkUpdate`（手动检查更新）、`updateStatus`（取当前更新状态） |
-| 其它 | `openExternal(url)`、`on(channel, cb)` 订阅主进程事件（如 `bookmarks:changed`、`update:status`、`graph:progress`） |
+| 其它 | `openExternal(url)`、`on(channel, cb)` 订阅主进程事件（如 `bookmarks:changed`、`capture:status`、`capture:reveal`、`update:status`、`graph:progress`） |
 
 > IPC channel 命名采用 `域:动作`（如 `bookmarks:query`、`license:activate`），在 `main/index.ts` 内用 `ipcMain.handle` 注册，与 preload 一一对应。
 
@@ -67,8 +68,18 @@ apps/desktop/src/
 - `getSyncConfig()` / `setSyncConfig(cfg)` 读写配置；`setSyncConfig` 写库后调用 `scheduleAutoSync()` 热更新定时器（`setInterval`，并 `unref()` 不阻塞退出）。
 - `initAutoSync()` 在 `app.whenReady` 后延迟启动（避开冷启动高峰）：若已开启则先尝试同步一次再起定时器。
 - 定时回调内 `runSync().catch(() => undefined)`：未激活 / 网络异常时静默跳过，不打断用户。
+- 系统托盘的「暂停自动同步」只影响启动时和定时器触发的自动同步；手动 `sync:run` 不受影响。暂停状态仅保存在内存中，重启后恢复为未暂停。
 
 设置页 `SettingsView` 提供「云同步」分组：`自动云同步` 开关 + `同步间隔（分钟，最小 5）`，经 `window.api.sync.getConfig/setConfig` 读写。
+
+### 系统托盘、全局快捷键与拖放快速收藏（#19）
+
+- 主进程从 `resources/tray.png` 创建托盘图标（同时打包 `tray@2x.png`），提示为「智藏 ZhiCang」。单击或双击显示并聚焦主窗口；托盘菜单提供显示窗口、快速收藏剪贴板链接、暂停自动同步和退出。托盘不可用时记录错误并继续启动。
+- 全局快捷键默认 `CommandOrControl+Alt+S`，设置键为 `quick_capture_shortcut`；空字符串表示停用。启动时注册存储值（未设置时使用默认值）。注册冲突或 accelerator 无效会通过系统通知提示，并由 `capture:status` 广播；设置页可录制组合、保存、恢复默认或停用，失败不会覆盖原设置且会显示警告。快捷键从剪贴板提取首个有效 HTTP(S) 链接或 `www.` 域名；通知按 `ui_lang` 本地化，点击成功通知会显示窗口并定位新建或已有收藏。
+- 通用设置中的「关闭窗口时最小化到托盘」由 `close_to_tray`（`'1'`/`'0'`，默认 `'0'`）控制。非 macOS 上启用且托盘可用时，关闭主窗口只隐藏窗口；托盘「退出」仍会结束应用。macOS 保持原有关闭行为。
+- 可以将带 `text/uri-list` 或 `text/plain` 的外部链接拖到主窗口收藏；URI 列表取首个非注释行，使用与剪贴板一致的 URL 提取逻辑。内部收藏/分类拖拽不会触发，预览 `<webview>` 目标会被忽略；主窗口 `will-navigate` 守卫阻止意外离开应用页面。
+- `window.api.capture` 暴露 `getConfig()`、`setShortcut(accel)`、`setCloseToTray(v)`；`capture:status` 推送注册状态，`capture:reveal` 请求渲染层定位收藏。设置页位于「设置 → 快捷键」和「设置 → 通用」。
+- 相关源码：`main/{index,quick-capture,tray,sync}.ts`、`preload/index.ts`、`packages/shared/src/quick-capture.ts`、`renderer/src/App.tsx`、`renderer/src/{shortcuts.ts,i18n.tsx}`、`renderer/src/components/{SettingsView,Sidebar}.tsx`、`renderer/src/styles.css`、`resources/{tray,tray@2x}.png`。测试：`test/{quick-capture,tray,shortcuts}.test.ts`。
 
 ### 首启分类目录初始化（按角色）
 
