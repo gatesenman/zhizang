@@ -281,11 +281,7 @@ export default function GraphView(): React.ReactElement {
       try {
         await useStore.getState().revealBookmark(node.refId);
         setAppView('library');
-        requestAnimationFrame(() => {
-          const element = document.querySelector<HTMLElement>(`[data-bookmark-id="${node.refId}"]`);
-          element?.scrollIntoView({ block: 'nearest' });
-          element?.focus({ preventScroll: true });
-        });
+        useStore.getState().requestScrollToBookmark(node.refId);
       } catch (error) {
         message.error(String((error as Error)?.message ?? error));
       }

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { mergeSmartQuery } from './workflow';
+import { mergeChunk } from './virtual-list';
 import type {
   Bookmark,
   BookmarkQuery,
@@ -11,9 +12,17 @@ import type {
 } from '@zhicang/shared';
 import { nextThemeMode, readThemeMode, resolveDark, type ThemeMode } from './theme';
 
-const PAGE_SIZE = 50;
+export const CHUNK = 200;
 let listRequest = 0;
 let selectionRequest = 0;
+let selectAllRequest = 0;
+let scrollRequestSequence = 0;
+interface ListScrollMemory {
+  anchorIndex: number;
+  offset: number;
+  count: number;
+}
+const listScrollMemory = new Map<string, ListScrollMemory>();
 const initialThemeMode = readThemeMode(localStorage);
 const initialSystemDark = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
   ? window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -60,7 +69,10 @@ interface State {
   aiStatus: AiStatus;
   license: LicenseStatus;
   loading: boolean;
+  loadingMore: boolean;
   error: string | null;
+  restoreToken: number;
+  scrollRequest: { id: number; seq: number } | null;
   lastSyncAt: number;
   syncing: boolean;
 
@@ -69,14 +81,19 @@ interface State {
   loadTags: () => Promise<void>;
   loadSmartFolders: () => Promise<void>;
   loadTrashCount: () => Promise<void>;
-  loadBookmarks: () => Promise<void>;
+  loadBookmarks: (minCount?: number) => Promise<void>;
+  loadMore: () => Promise<void>;
+  rememberListScroll: (position: Pick<ListScrollMemory, 'anchorIndex' | 'offset'>) => void;
+  getListScrollAnchor: () => ListScrollMemory;
+  requestScrollToBookmark: (id: number) => void;
+  clearScrollRequest: (seq: number) => void;
   setQuery: (patch: Partial<BookmarkQuery>) => Promise<void>;
   clearFilters: () => Promise<void>;
   searchAll: () => Promise<void>;
   revealBookmark: (id: number) => Promise<void>;
   setNav: (nav: NavKey) => Promise<void>;
   toggleTagFilter: (tag: string) => Promise<void>;
-  setView: (v: 'list' | 'card') => void;
+  setView: (v: 'list' | 'card') => Promise<void>;
   setAppView: (view: AppView, settingsTab?: string) => void;
   setThemeMode: (mode: ThemeMode) => void;
   setSystemDark: (dark: boolean) => void;
@@ -93,7 +110,7 @@ interface State {
   toggleSelect: (id: number) => void;
   setSelected: (ids: number[]) => void;
   setSelectionAnchor: (id: number | null) => void;
-  selectAll: () => void;
+  selectAll: () => Promise<void>;
   clearSelection: () => void;
 
   // 单条操作
@@ -115,11 +132,26 @@ interface State {
   runSync: () => Promise<{ pushed: number; pulled: number } | null>;
 }
 
+function listKey(nav: NavKey, view: 'list' | 'card'): string {
+  return `${nav.type}:${'id' in nav ? nav.id : ''}|${view}`;
+}
+
+function effectiveQuery(state: Pick<State, 'nav' | 'query' | 'smartFolders'>): BookmarkQuery {
+  const nav = state.nav;
+  if (nav.type === 'smart') {
+    const folder = state.smartFolders.find((item) => item.id === nav.id);
+    if (folder) return mergeSmartQuery(folder.rule, state.query);
+  }
+  return state.query;
+}
+
+function chunkLimit(count: number): number {
+  return Math.max(CHUNK, Math.ceil(count / CHUNK) * CHUNK);
+}
+
 function navToQuery(nav: NavKey, base: BookmarkQuery): BookmarkQuery {
   const q: BookmarkQuery = {
     sort: base.sort,
-    limit: PAGE_SIZE,
-    offset: 0,
     keyword: base.keyword,
     tags: base.tags,
     domain: base.domain,
@@ -156,7 +188,7 @@ export const useStore = create<State>((set, get) => ({
   bookmarks: [],
   total: 0,
   trashCnt: 0,
-  query: { sort: 'created_desc', limit: PAGE_SIZE, offset: 0 },
+  query: { sort: 'created_desc' },
   nav: { type: 'all' },
   view: localStorage.getItem('zc-view') === 'list' ? 'list' : 'card',
   appView: 'library',
@@ -171,7 +203,10 @@ export const useStore = create<State>((set, get) => ({
   aiStatus: { counts: {}, pending: 0 },
   license: { activated: false },
   loading: false,
+  loadingMore: false,
   error: null,
+  restoreToken: 0,
+  scrollRequest: null,
   lastSyncAt: 0,
   syncing: false,
 
@@ -202,59 +237,194 @@ export const useStore = create<State>((set, get) => ({
   loadSmartFolders: async () => set({ smartFolders: await window.api.smart.list() }),
   loadTrashCount: async () => set({ trashCnt: await window.api.bookmarks.trashCount() }),
 
-  loadBookmarks: async () => {
+  loadBookmarks: async (minCount) => {
     const request = ++listRequest;
-    set({ loading: true, error: null });
-    const nav = get().nav;
-    let query = get().query;
-    // 智能文件夹：用其规则覆盖查询
-    if (nav.type === 'smart') {
-      const sf = get().smartFolders.find((f) => f.id === nav.id);
-      if (sf) {
-        query = mergeSmartQuery(sf.rule, get().query);
-      }
-    }
+    const state = get();
+    const key = listKey(state.nav, state.view);
+    const saved = listScrollMemory.get(key);
+    const limit = minCount === undefined
+      ? state.bookmarks.length === 0
+        ? CHUNK
+        : Math.min(
+          state.bookmarks.length,
+          Math.max(CHUNK, Math.ceil(((saved?.anchorIndex ?? 0) + 1) / CHUNK) * CHUNK + CHUNK),
+        )
+      : chunkLimit(Math.max(state.bookmarks.length, minCount));
+    set({ loading: true, loadingMore: false, error: null });
     try {
-      const { items, total } = await window.api.bookmarks.query(query);
+      const { items, total } = await window.api.bookmarks.query({
+        ...effectiveQuery(state),
+        slim: true,
+        limit,
+        offset: 0,
+      });
       if (request !== listRequest) return;
-      if (total > 0 && !items.length && (query.offset ?? 0) > 0) {
-        set({ query: { ...get().query, offset: Math.floor((total - 1) / PAGE_SIZE) * PAGE_SIZE } });
-        return get().loadBookmarks();
-      }
-      set({ bookmarks: items, total, loading: false });
+      set({ bookmarks: items, total, loading: false, loadingMore: false });
+      listScrollMemory.set(key, {
+        anchorIndex: saved?.anchorIndex ?? 0,
+        offset: saved?.offset ?? 0,
+        count: items.length,
+      });
     } catch (e) {
-      if (request === listRequest) set({ loading: false, error: String((e as Error).message ?? e) });
+      if (request === listRequest) {
+        set({ loading: false, loadingMore: false, error: String((e as Error).message ?? e) });
+      }
     }
   },
 
+  loadMore: async () => {
+    const state = get();
+    if (state.loadingMore || state.bookmarks.length >= state.total) return;
+    const request = listRequest;
+    const offset = state.bookmarks.length;
+    set({ loadingMore: true });
+    try {
+      const { items, total } = await window.api.bookmarks.query({
+        ...effectiveQuery(get()),
+        slim: true,
+        limit: CHUNK,
+        offset,
+      });
+      if (request !== listRequest) return;
+      const current = get();
+      const bookmarks = mergeChunk(current.bookmarks, items, offset);
+      set({ bookmarks, total, loadingMore: false });
+      const key = listKey(get().nav, get().view);
+      const saved = listScrollMemory.get(key);
+      listScrollMemory.set(key, {
+        anchorIndex: saved?.anchorIndex ?? 0,
+        offset: saved?.offset ?? 0,
+        count: bookmarks.length,
+      });
+    } catch (e) {
+      if (request === listRequest) {
+        set({ loadingMore: false, error: String((e as Error).message ?? e) });
+      }
+    }
+  },
+
+  rememberListScroll: ({ anchorIndex, offset }) => {
+    const state = get();
+    listScrollMemory.set(listKey(state.nav, state.view), {
+      anchorIndex: Math.max(0, Math.floor(anchorIndex)),
+      offset: Math.max(0, offset),
+      count: state.bookmarks.length,
+    });
+  },
+  getListScrollAnchor: () => {
+    const state = get();
+    return listScrollMemory.get(listKey(state.nav, state.view)) ?? {
+      anchorIndex: 0,
+      offset: 0,
+      count: 0,
+    };
+  },
+  requestScrollToBookmark: (id) => set({
+    scrollRequest: { id, seq: ++scrollRequestSequence },
+  }),
+  clearScrollRequest: (seq) => set((state) => (
+    state.scrollRequest?.seq === seq ? { scrollRequest: null } : {}
+  )),
+
   setQuery: async (patch) => {
-    const query = { ...get().query, ...patch, offset: patch.offset ?? 0 };
-    set({ query, selectedIds: [], selectionAnchor: null });
-    await get().loadBookmarks();
+    const state = get();
+    const query = { ...state.query, ...patch };
+    delete query.limit;
+    delete query.offset;
+    listScrollMemory.delete(listKey(state.nav, state.view));
+    ++selectionRequest;
+    ++selectAllRequest;
+    set({
+      query,
+      bookmarks: [],
+      total: 0,
+      selectedIds: [],
+      selectionAnchor: null,
+      scrollRequest: null,
+      restoreToken: state.restoreToken + 1,
+    });
+    await get().loadBookmarks(CHUNK);
   },
 
   setNav: async (nav) => {
-    const query = navToQuery(nav, get().query);
+    const state = get();
+    const query = navToQuery(nav, state.query);
+    const savedCount = listScrollMemory.get(listKey(nav, state.view))?.count ?? CHUNK;
     ++selectionRequest;
-    set({ appView: 'library', nav, query, selectedIds: [], selectionAnchor: null, selectedId: null, selected: null });
-    await get().loadBookmarks();
+    ++selectAllRequest;
+    set({
+      appView: 'library',
+      nav,
+      query,
+      bookmarks: [],
+      total: 0,
+      selectedIds: [],
+      selectionAnchor: null,
+      selectedId: null,
+      selected: null,
+      scrollRequest: null,
+      restoreToken: state.restoreToken + 1,
+    });
+    await get().loadBookmarks(Math.max(CHUNK, savedCount));
   },
 
   clearFilters: async () => {
-    set({ query: navToQuery(get().nav, { sort: get().query.sort }), selectedIds: [], selectionAnchor: null });
-    await get().loadBookmarks();
+    const state = get();
+    listScrollMemory.delete(listKey(state.nav, state.view));
+    ++selectionRequest;
+    ++selectAllRequest;
+    set({
+      query: navToQuery(state.nav, { sort: state.query.sort }),
+      bookmarks: [],
+      total: 0,
+      selectedIds: [],
+      selectionAnchor: null,
+      scrollRequest: null,
+      restoreToken: state.restoreToken + 1,
+    });
+    await get().loadBookmarks(CHUNK);
   },
   searchAll: async () => {
-    set({ nav: { type: 'all' }, query: { keyword: get().query.keyword, sort: get().query.sort, limit: PAGE_SIZE, offset: 0 }, selectedIds: [], selectionAnchor: null });
-    await get().loadBookmarks();
+    const state = get();
+    const nav: NavKey = { type: 'all' };
+    listScrollMemory.delete(listKey(nav, state.view));
+    ++selectionRequest;
+    ++selectAllRequest;
+    set({
+      nav,
+      query: { keyword: state.query.keyword, sort: state.query.sort },
+      bookmarks: [],
+      total: 0,
+      selectedIds: [],
+      selectionAnchor: null,
+      scrollRequest: null,
+      restoreToken: state.restoreToken + 1,
+    });
+    await get().loadBookmarks(CHUNK);
   },
   revealBookmark: async (id) => {
     const request = ++selectionRequest;
     const b = await window.api.bookmarks.get(id);
     if (request !== selectionRequest) return;
     if (!b) throw new Error('该收藏已不存在，请刷新检索结果');
-    set({ nav: { type: b.deletedAt ? 'trash' : 'all' }, query: { ids: [id], trashed: !!b.deletedAt, sort: 'created_desc', limit: PAGE_SIZE, offset: 0 }, selected: b, selectedId: id, selectedIds: [], selectionAnchor: null });
-    await get().loadBookmarks();
+    const nav: NavKey = { type: b.deletedAt ? 'trash' : 'all' };
+    listScrollMemory.delete(listKey(nav, get().view));
+    ++selectAllRequest;
+    const state = get();
+    set({
+      nav,
+      query: { ids: [id], trashed: !!b.deletedAt, sort: 'created_desc' },
+      bookmarks: [],
+      total: 0,
+      selected: b,
+      selectedId: id,
+      selectedIds: [],
+      selectionAnchor: null,
+      scrollRequest: null,
+      restoreToken: state.restoreToken + 1,
+    });
+    await get().loadBookmarks(CHUNK);
+    if (request === selectionRequest) get().requestScrollToBookmark(id);
   },
 
   toggleTagFilter: async (tag) => {
@@ -263,11 +433,28 @@ export const useStore = create<State>((set, get) => ({
     await get().setQuery({ tags: tags.length ? tags : undefined });
   },
 
-  setView: (v) => { localStorage.setItem('zc-view', v); set({ view: v }); },
-  setAppView: (appView, settingsTab) => set({
+  setView: async (v) => {
+    const state = get();
+    if (state.view === v) return;
+    localStorage.setItem('zc-view', v);
+    const savedCount = listScrollMemory.get(listKey(state.nav, v))?.count ?? CHUNK;
+    ++selectAllRequest;
+    set({
+      view: v,
+      bookmarks: [],
+      total: 0,
+      scrollRequest: null,
+      restoreToken: state.restoreToken + 1,
+    });
+    await get().loadBookmarks(Math.max(CHUNK, savedCount));
+  },
+  setAppView: (appView, settingsTab) => set((state) => ({
     appView,
+    ...(appView === 'library' && state.appView !== 'library'
+      ? { restoreToken: state.restoreToken + 1 }
+      : {}),
     ...(settingsTab === undefined ? {} : { settingsTab }),
-  }),
+  })),
   setThemeMode: (themeMode) => {
     localStorage.setItem('zc-theme', themeMode);
     localStorage.removeItem('zc-dark');
@@ -301,8 +488,21 @@ export const useStore = create<State>((set, get) => ({
       if (r.duplicate || r.restored) await get().revealBookmark(id);
       else {
         const nav: NavKey = input.categoryId != null ? { type: 'category', id: input.categoryId } : { type: 'inbox' };
-        set({ nav, query: navToQuery(nav, { sort: 'created_desc' }), selectedIds: [], selectionAnchor: null });
-        await get().loadBookmarks(); await get().select(id);
+        const state = get();
+        listScrollMemory.delete(listKey(nav, state.view));
+        set({
+          nav,
+          query: navToQuery(nav, { sort: 'created_desc' }),
+          bookmarks: [],
+          total: 0,
+          selectedIds: [],
+          selectionAnchor: null,
+          scrollRequest: null,
+          restoreToken: state.restoreToken + 1,
+        });
+        await get().loadBookmarks(CHUNK);
+        await get().select(id);
+        get().requestScrollToBookmark(id);
       }
     }
     return { duplicate: !!r?.duplicate, restored: !!r?.restored, id };
@@ -325,16 +525,28 @@ export const useStore = create<State>((set, get) => ({
 
   setAiStatus: (s) => set({ aiStatus: s }),
 
-  toggleSelect: (id) =>
+  toggleSelect: (id) => {
+    ++selectAllRequest;
     set((s) => ({
       selectedIds: s.selectedIds.includes(id)
         ? s.selectedIds.filter((x) => x !== id)
         : [...s.selectedIds, id],
-    })),
-  setSelected: (ids) => set({ selectedIds: ids }),
+    }));
+  },
+  setSelected: (ids) => {
+    ++selectAllRequest;
+    set({ selectedIds: ids });
+  },
   setSelectionAnchor: (id) => set({ selectionAnchor: id }),
-  selectAll: () => set((s) => ({ selectedIds: s.bookmarks.map((b) => b.id) })),
-  clearSelection: () => set({ selectedIds: [], selectionAnchor: null }),
+  selectAll: async () => {
+    const request = ++selectAllRequest;
+    const ids = await window.api.bookmarks.queryIds(effectiveQuery(get()));
+    if (request === selectAllRequest) set({ selectedIds: ids });
+  },
+  clearSelection: () => {
+    ++selectAllRequest;
+    set({ selectedIds: [], selectionAnchor: null });
+  },
 
   toggleFavorite: async (b) => {
     const updated = await window.api.bookmarks.update(b.id, { favorite: !b.favorite });
@@ -427,5 +639,3 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 }));
-
-export { PAGE_SIZE };

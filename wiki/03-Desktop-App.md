@@ -51,7 +51,7 @@ apps/desktop/src/
 | `app` | `version`（当前版本）、`checkUpdate`（手动检查更新）、`updateStatus`（取当前更新状态） |
 | 其它 | `openExternal(url)`、`on(channel, cb)` 订阅主进程事件（如 `bookmarks:changed`、`capture:status`、`capture:reveal`、`update:status`、`graph:progress`） |
 
-> IPC channel 命名采用 `域:动作`（如 `bookmarks:query`、`license:activate`），在 `main/index.ts` 内用 `ipcMain.handle` 注册，与 preload 一一对应。
+> IPC channel 命名采用 `域:动作`（如 `bookmarks:query`、`bookmarks:queryIds`、`license:activate`），在 `main/index.ts` 内用 `ipcMain.handle` 注册，与 preload 一一对应。
 
 ### `bookmarks:create` 返回结构与重复处理
 
@@ -109,7 +109,7 @@ apps/desktop/src/
 | `LicenseGate.tsx` | 启动门禁：未激活时显示激活 / 试用界面 |
 | `OnboardingModal.tsx` | 首启引导：按角色（`CATEGORY_ROLE_PRESETS`）一键生成多级分类目录 / 导入 YAML 树 / 跳过 |
 | `Sidebar.tsx` | 左侧导航：全部/星标/稍后读/回收站（固定项，不再与同名分类重复）；分类**多级目录树**（由扁平 `parentId` 构建父→子映射，缩进渲染、caret 折叠/展开、父级显示「自身+子孙」聚合计数）。目录右键菜单：重命名 / 新增下级 / **新增同级** / 删除（删除时收藏与子目录上提到上级，见数据模型）。**跨层级拖拽**：拖目录到另一目录行上=成为其子级；拖到目录间的缝隙（`CatGap`）=同级重排或上提为顶级（经 `categories.move`+`categories.reorder`，禁止拖入自身子孙）。点击目录展示「自身+所有子孙」的收藏。**父分类默认折叠**（仅记录被展开节点的 `expanded` 状态），分类目录标题栏提供「全部展开/折叠」切换，避免大型角色预设目录把侧栏一次铺开过长；行高/间距经收紧以提升信息密度 |
-| `BookmarkPanel.tsx` | 中间列表/卡片视图、右键菜单、多选批量浮条、分页；卡片封面由 `CardCover.tsx` 根据图像长宽比适配；`Favicon` 组件按 `util.faviconCandidates()` 逐级回退（富化 favicon → 站点 `/favicon.ico` → 公共服务 → 首字母占位）。**空状态**由 `library-presentation.ts` 按范围区分：全部空库引导首条收藏、星标/分类为空引导查看全部、条件零结果引导清除条件、收件箱为整理完成态、回收站无新增引导；每种空态仅一个主动作。批量粘贴固定在操作栏，新增沿用全局入口（空库额外提供首条引导），不再在零结果工具栏堆叠新增按钮；「按角色生成分类目录」属初始化专用操作，仅由首启引导与导入导出菜单入口触发，不放在空状态 |
+| `BookmarkPanel.tsx` | 中间列表/卡片视图、右键菜单、多选批量浮条、分块加载与虚拟滚动；卡片封面由 `CardCover.tsx` 根据图像长宽比适配；`Favicon` 组件按 `util.faviconCandidates()` 逐级回退（富化 favicon → 站点 `/favicon.ico` → 公共服务 → 首字母占位）。**空状态**由 `library-presentation.ts` 按范围区分：全部空库引导首条收藏、星标/分类为空引导查看全部、条件零结果引导清除条件、收件箱为整理完成态、回收站无新增引导；每种空态仅一个主动作。批量粘贴固定在操作栏，新增沿用全局入口（空库额外提供首条引导），不再在零结果工具栏堆叠新增按钮；「按角色生成分类目录」属初始化专用操作，仅由首启引导与导入导出菜单入口触发，不放在空状态 |
 | `WebPreview.tsx` | 右侧网页实时预览（webview）+ 地址栏 + 工具条（星标/阅读模式/编辑/重新富化/外部打开）。webview 用标准桌面 Chrome UA + 持久分区 `persist:webview`（保留登录态）；监听 `did-fail-load`，失败时显示可读提示与「在浏览器打开 / 阅读模式」兜底，避免右侧空白（忽略 errorCode -3 与非主框架错误） |
 | `CommandPalette.tsx` | 命令面板（命令 + 收藏模糊搜索），由 Ctrl+K 或顶栏搜索框右侧的「Ctrl K」按钮**显式**打开；顶栏搜索框本身做内联关键词筛选（回车生效），不再在聚焦时自动弹出面板 |
 | `AIPanel.tsx` | 右侧 AI 面板，自然语言检索/问答 |
@@ -134,7 +134,7 @@ apps/desktop/src/
 
 ### 状态管理
 
-`store.ts` 使用 zustand 维护：当前导航（`nav`）、查询条件、视图模式（list/card）、多选集合、分类/标签缓存、分页等。组件读取派生状态、调用 `window.api` 后刷新。
+`store.ts` 使用 zustand 维护：当前导航（`nav`）、查询条件、视图模式（list/card）、多选集合、分类/标签缓存及分块加载状态。组件读取派生状态、调用 `window.api` 后刷新。
 
 主进程事件刷新合并：`App.tsx` 收到 `bookmark:updated` 时先用 `applyUpdatedBookmark` 即时更新当前行，再与 `bookmarks:changed` 共用一个 250ms 的合并定时器重查列表 / 分类 / 标签。批量富化、探活、导入期间连续到达的事件只触发一轮查询。主进程侧 `links:progress` 最多每 200ms 推送一次（最后一条必发），批量探活经 `listLinkTargets()` 只读取 `id / url`。
 
@@ -240,8 +240,16 @@ apps/desktop/src/
 ### 紧凑表格列表（#13）
 
 - 列表模式使用 28px 行高的表格，包含标题、域名、分类、标签与添加时间；标题支持 `title_asc` / `title_desc`（SQLite `NOCASE`），添加时间支持新旧排序。四个数据列可拖动调整宽度，双击恢复默认，宽度写入 localStorage。
-- 行支持 Shift 范围选择、Ctrl/Cmd 切换选择，表头复选框选择当前页；行上下文菜单、拖放与键盘打开预览保留。列在列表面板较窄时逐级收起，工具栏空间不足时将粘贴、展开详情、筛选和全选收纳到「更多」菜单。
+- 行支持 Shift 范围选择、Ctrl/Cmd 切换选择，表头复选框选择当前筛选结果；行上下文菜单、拖放与键盘打开预览保留。列在列表面板较窄时逐级收起，工具栏空间不足时将粘贴、展开详情、筛选和全选收纳到「更多」菜单。
 - 相关源码：`renderer/src/components/{BookmarkPanel,BookmarkTable,BookmarkItemParts,ListToolbar}.tsx`、`renderer/src/selection.ts`、`renderer/src/layout.ts`、`renderer/src/styles.css`、`main/db.ts`、`packages/shared/src/types.ts`、`renderer/src/i18n.tsx`。测试：`test/selection.test.ts`、`test/layout.test.ts`、`test/library.test.ts`。
+
+### 虚拟滚动与跨批量选择（#21）
+
+- 列表和卡片视图不再分页。store 以 `CHUNK = 200` 查询首批数据，滚动接近已加载末尾时通过 `loadMore()` 追加下一批并按 ID 去重；普通刷新根据当前锚点限制查询范围，避免已加载 2 万条后每次变更都重新查询全量。
+- `@tanstack/react-virtual` 只渲染视口附近的行：表格按与 CSS 一致的 28px 行高虚拟化并保留粘性表头；卡片按网格行虚拟化，使用 ResizeObserver 测量列数和动态行高。表格距末尾 40 行、卡片距末尾 5 行时预取下一批。列表查询使用 `BookmarkQuery.slim`，不传网页正文摘录；详情查询仍可返回摘录。
+- `bookmarks:queryIds` 与 `bookmarks:query` 共用筛选和排序逻辑，但不分页。Ctrl/Cmd+A、列表表头和工具栏的「全选筛选结果」会取得全部匹配 ID，因此批量操作不受当前已加载数量限制。
+- 滚动锚点和已加载数量按 `${nav.type}:${nav.id ?? ''}|${view}` 保存在 renderer 会话内：记录首个可见收藏索引及相对行起点的像素偏移，切换导航/视图或从独立视图返回时恢复；恢复完成前忽略滚动事件，防止清空列表时的滚动钳制覆盖记忆。改变筛选、搜索或排序时回到顶部并清除对应记忆。定位收藏通过 store 的 `scrollRequest` 先滚动虚拟项再聚焦。
+- 相关源码：`main/db.ts`、`main/index.ts`、`preload/index.ts`、`renderer/src/store.ts`、`renderer/src/virtual-list.ts`、`renderer/src/useStableCallback.ts`、`renderer/src/App.tsx`、`renderer/src/components/{BookmarkPanel,BookmarkTable,ListToolbar}.tsx`。测试：`test/{library,store,virtual-list}.test.ts`。
 
 ### 卡片封面裁切与无图占位（#17）
 
@@ -277,7 +285,7 @@ apps/desktop/src/
 | 列表 | Delete；macOS Backspace | 删除所选项或当前项；回收站中确认后永久删除 |
 | 列表 | S | 切换当前项或所选项星标 |
 | 列表 | F2 | 重命名收藏；焦点在分类时重命名分类 |
-| 列表 | Ctrl/⌘+A | 选择已加载收藏 |
+| 列表 | Ctrl/⌘+A | 选择当前筛选结果 |
 | 列表 | Esc | 清除多选；否则收起预览 |
 | 列表 | Shift+F10 / ContextMenu | 打开当前项上下文菜单 |
 

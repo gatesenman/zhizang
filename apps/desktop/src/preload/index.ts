@@ -63,6 +63,7 @@ const api = {
   bookmarks: {
     saveNotes: (id: number, notes: string, expectedNotes: string): Promise<{ bookmark: Bookmark; conflict: boolean }> => ipcRenderer.invoke('bookmarks:saveNotes', id, notes, expectedNotes),
     query: (q: BookmarkQuery) => ipcRenderer.invoke('bookmarks:query', q),
+    queryIds: (q: BookmarkQuery): Promise<number[]> => ipcRenderer.invoke('bookmarks:queryIds', q),
     get: (id: number) => ipcRenderer.invoke('bookmarks:get', id),
     create: (input: { url: string; title?: string; categoryId?: number | null; tags?: string[]; restoreTrashed?: boolean }) =>
       ipcRenderer.invoke('bookmarks:create', input),
