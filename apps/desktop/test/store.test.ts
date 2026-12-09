@@ -37,6 +37,43 @@ test('查询错误退出 loading 并可重试，不伪装为空列表成功', as
   await useStore.getState().loadBookmarks();
   assert.equal(useStore.getState().error, null);
 });
+test('撤销成功后刷新收藏与侧栏、清除选择，并关闭当前撤销提示', async () => {
+  let expectedId: number | undefined;
+  let queryCount = 0;
+  window.api = {
+    undo: {
+      run: async (id?: number) => {
+        expectedId = id;
+        return { kind: 'move', count: 2, ids: [1, 2] };
+      },
+    },
+    bookmarks: {
+      query: async () => {
+        queryCount += 1;
+        return { items: [{ id: 1 }, { id: 2 }], total: 2 };
+      },
+      trashCount: async () => 0,
+    },
+    categories: { list: async () => [], counts: async () => ({}) },
+    tags: { list: async () => [], counts: async () => ({}) },
+  } as any;
+  useStore.setState({
+    selectedIds: [1, 2],
+    selectedId: 1,
+    selected: { id: 1 } as any,
+    selectionAnchor: 1,
+    undoNotice: { id: 42, kind: 'move', count: 2, seq: 7 },
+  });
+
+  assert.deepEqual(await useStore.getState().undo(42), { kind: 'move', count: 2 });
+  assert.equal(expectedId, 42);
+  assert.equal(queryCount, 1);
+  assert.deepEqual(useStore.getState().bookmarks.map((bookmark) => bookmark.id), [1, 2]);
+  assert.deepEqual(useStore.getState().selectedIds, []);
+  assert.equal(useStore.getState().selectedId, null);
+  assert.equal(useStore.getState().selected, null);
+  assert.equal(useStore.getState().undoNotice, null);
+});
 test('选择竞态：慢返回的旧详情不能覆盖最新选择', async () => {
   const a = deferred(); const b = deferred();
   window.api = { bookmarks: { get: (id: number) => id === 1 ? a.promise : b.promise } } as any;

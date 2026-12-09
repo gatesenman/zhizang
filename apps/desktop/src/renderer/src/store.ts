@@ -17,6 +17,7 @@ let listRequest = 0;
 let selectionRequest = 0;
 let selectAllRequest = 0;
 let scrollRequestSequence = 0;
+let undoNoticeSequence = 0;
 interface ListScrollMemory {
   anchorIndex: number;
   offset: number;
@@ -31,6 +32,13 @@ const initialSystemDark = typeof window !== 'undefined' && typeof window.matchMe
 interface AiStatus {
   counts: Record<string, number>;
   pending: number;
+}
+
+type UndoKind = 'trash' | 'move' | 'tag' | 'favorite' | 'readState';
+type UndoDetail = { favorite: boolean } | { readState: ReadState };
+type UndoInfo = { id: number; kind: UndoKind; count: number; detail?: UndoDetail };
+interface UndoNotice extends UndoInfo {
+  seq: number;
 }
 
 // 侧栏导航：全部 / 星标 / 未读 / 回收站 / 分类 / 智能文件夹
@@ -73,6 +81,7 @@ interface State {
   error: string | null;
   restoreToken: number;
   scrollRequest: { id: number; seq: number } | null;
+  undoNotice: UndoNotice | null;
   lastSyncAt: number;
   syncing: boolean;
 
@@ -102,6 +111,8 @@ interface State {
   visit: (id: number) => Promise<void>;
   addBookmark: (input: { url: string; title?: string; categoryId?: number | null; tags?: string[]; restoreTrashed?: boolean }) => Promise<{ duplicate: boolean; trashed?: boolean; restored?: boolean; id?: number }>;
   removeBookmark: (id: number) => Promise<void>;
+  setUndoNotice: (notice: UndoInfo | null) => void;
+  undo: (expectedId?: number) => Promise<{ kind: UndoKind; count: number } | null>;
   refreshLicense: () => Promise<void>;
   applyUpdatedBookmark: (b: Bookmark) => void;
   setAiStatus: (s: AiStatus) => void;
@@ -207,6 +218,7 @@ export const useStore = create<State>((set, get) => ({
   error: null,
   restoreToken: 0,
   scrollRequest: null,
+  undoNotice: null,
   lastSyncAt: 0,
   syncing: false,
 
@@ -509,9 +521,25 @@ export const useStore = create<State>((set, get) => ({
   },
 
   removeBookmark: async (id) => {
-    await window.api.bookmarks.remove(id);
+    const result = await window.api.bookmarks.remove(id);
+    get().setUndoNotice(result.undo);
     if (get().selectedId === id) set({ selectedId: null, selected: null });
     await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
+  },
+
+  setUndoNotice: (notice) => {
+    if (!notice) return;
+    undoNoticeSequence += 1;
+    set({ undoNotice: { ...notice, seq: undoNoticeSequence } });
+  },
+
+  undo: async (expectedId) => {
+    const result = await window.api.undo.run(expectedId);
+    if (!result) return null;
+    get().clearSelection();
+    set({ undoNotice: null, selectedId: null, selected: null });
+    await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
+    return { kind: result.kind, count: result.count };
   },
 
   refreshLicense: async () => set({ license: await window.api.license.status() }),
@@ -568,7 +596,8 @@ export const useStore = create<State>((set, get) => ({
   trashSelected: async () => {
     const ids = get().selectedIds;
     if (!ids.length) return;
-    await window.api.bookmarks.removeMany(ids);
+    const result = await window.api.bookmarks.removeMany(ids);
+    get().setUndoNotice(result.undo);
     set({ selectedIds: [], selectionAnchor: null, selectedId: null, selected: null });
     await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
   },
@@ -589,28 +618,32 @@ export const useStore = create<State>((set, get) => ({
   moveSelected: async (categoryId) => {
     const ids = get().selectedIds;
     if (!ids.length) return;
-    await window.api.bookmarks.move(ids, categoryId);
+    const result = await window.api.bookmarks.move(ids, categoryId);
+    get().setUndoNotice(result.undo);
     set({ selectedIds: [], selectionAnchor: null });
     await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
   },
   tagSelected: async (tag) => {
     const ids = get().selectedIds;
     if (!ids.length) return;
-    await window.api.bookmarks.addTag(ids, tag);
+    const result = await window.api.bookmarks.addTag(ids, tag);
+    get().setUndoNotice(result.undo);
     set({ selectedIds: [], selectionAnchor: null });
     await Promise.all([get().loadBookmarks(), get().loadTags()]);
   },
   favoriteSelected: async (fav) => {
     const ids = get().selectedIds;
     if (!ids.length) return;
-    await window.api.bookmarks.favoriteMany(ids, fav);
+    const result = await window.api.bookmarks.favoriteMany(ids, fav);
+    get().setUndoNotice(result.undo);
     set({ selectedIds: [], selectionAnchor: null });
     await get().loadBookmarks();
   },
   readSelected: async (rs) => {
     const ids = get().selectedIds;
     if (!ids.length) return;
-    await window.api.bookmarks.readStateMany(ids, rs);
+    const result = await window.api.bookmarks.readStateMany(ids, rs);
+    get().setUndoNotice(result.undo);
     set({ selectedIds: [], selectionAnchor: null });
     await get().loadBookmarks();
   },

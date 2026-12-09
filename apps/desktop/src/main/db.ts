@@ -16,6 +16,19 @@ import type {
 } from '@zhicang/shared';
 import { CATEGORY_ROLE_PRESETS } from '@zhicang/shared';
 
+export type UndoField = 'category' | 'deleted' | 'favorite' | 'readState' | 'tags';
+
+export interface BookmarkUndoState {
+  id: number;
+  categoryId?: number | null;
+  autoCategory?: boolean;
+  deletedAt?: number | null;
+  aiState?: string;
+  favorite?: boolean;
+  readState?: ReadState;
+  tags?: { tagId: number; source: 'user' | 'auto' }[];
+}
+
 let db: Database.Database;
 // 预编译语句缓存：热点路径（列表、富化、导入）反复执行相同 SQL，避免每次重新编译。
 // 只缓存静态 SQL；拼接了可变数量占位符的动态 SQL 走 db.prepare，防止缓存无界增长。
@@ -666,6 +679,120 @@ export function updateBookmark(id: number, patch: UpdatablePatch): Bookmark {
   return b;
 }
 
+export function captureUndoState(ids: number[], fields: UndoField[]): BookmarkUndoState[] {
+  const uniqueIds = [...new Set(ids)];
+  if (!uniqueIds.length) return [];
+  const requested = new Set(fields);
+  const selectedColumns = ['id'];
+  if (requested.has('category')) selectedColumns.push('category_id AS categoryId', 'auto_category AS autoCategory');
+  if (requested.has('deleted')) selectedColumns.push('deleted_at AS deletedAt', 'ai_state AS aiState');
+  if (requested.has('favorite')) selectedColumns.push('favorite');
+  if (requested.has('readState')) selectedColumns.push('read_state AS readState');
+
+  const states = new Map<number, BookmarkUndoState>();
+  for (let i = 0; i < uniqueIds.length; i += TAG_BATCH) {
+    const chunk = uniqueIds.slice(i, i + TAG_BATCH);
+    const query = `SELECT ${selectedColumns.join(', ')} FROM bookmarks WHERE id IN (${chunk.map(() => '?').join(',')})`;
+    const rows = (chunk.length === TAG_BATCH ? prep(query) : db.prepare(query)).all(...chunk) as any[];
+    for (const row of rows) {
+      const state: BookmarkUndoState = { id: row.id };
+      if (requested.has('category')) {
+        state.categoryId = row.categoryId;
+        state.autoCategory = !!row.autoCategory;
+      }
+      if (requested.has('deleted')) {
+        state.deletedAt = row.deletedAt;
+        state.aiState = row.aiState;
+      }
+      if (requested.has('favorite')) state.favorite = !!row.favorite;
+      if (requested.has('readState')) state.readState = row.readState as ReadState;
+      if (requested.has('tags')) state.tags = [];
+      states.set(row.id, state);
+    }
+    if (requested.has('tags')) {
+      const tagQuery = `SELECT bookmark_id AS id, tag_id AS tagId, source FROM bookmark_tags
+        WHERE bookmark_id IN (${chunk.map(() => '?').join(',')}) ORDER BY bookmark_id, tag_id`;
+      const tagRows = (chunk.length === TAG_BATCH ? prep(tagQuery) : db.prepare(tagQuery)).all(...chunk) as
+        { id: number; tagId: number; source: string }[];
+      for (const row of tagRows) {
+        states.get(row.id)?.tags?.push({ tagId: row.tagId, source: row.source === 'auto' ? 'auto' : 'user' });
+      }
+    }
+  }
+  return uniqueIds.map((id) => states.get(id)).filter((state): state is BookmarkUndoState => !!state);
+}
+
+export function restoreUndoState(states: BookmarkUndoState[], createdTagIds: number[] = []): number[] {
+  const uniqueStates = [...new Map(states.map((state) => [state.id, state])).values()];
+  const restoredIds: number[] = [];
+  const tagChangedIds: number[] = [];
+  const restore = db.transaction(() => {
+    const now = Date.now();
+    const updateStatements = new Map<string, Database.Statement>();
+    for (const state of uniqueStates) {
+      const assignments: string[] = [];
+      const values: (number | string | null)[] = [];
+      if (state.categoryId !== undefined) {
+        assignments.push('category_id = ?');
+        values.push(state.categoryId);
+      }
+      if (state.autoCategory !== undefined) {
+        assignments.push('auto_category = ?');
+        values.push(state.autoCategory ? 1 : 0);
+      }
+      if (state.deletedAt !== undefined) {
+        assignments.push('deleted_at = ?');
+        values.push(state.deletedAt);
+      }
+      if (state.aiState !== undefined) {
+        assignments.push('ai_state = ?');
+        values.push(state.aiState);
+      }
+      if (state.favorite !== undefined) {
+        assignments.push('favorite = ?');
+        values.push(state.favorite ? 1 : 0);
+      }
+      if (state.readState !== undefined) {
+        assignments.push('read_state = ?');
+        values.push(state.readState);
+      }
+      assignments.push('updated_at = ?');
+      values.push(now, state.id);
+      const query = `UPDATE bookmarks SET ${assignments.join(', ')} WHERE id = ?`;
+      let update = updateStatements.get(query);
+      if (!update) {
+        update = db.prepare(query);
+        updateStatements.set(query, update);
+      }
+      const result = update.run(...values);
+      if (!result.changes) continue;
+      restoredIds.push(state.id);
+      if (state.tags !== undefined) {
+        prep('DELETE FROM bookmark_tags WHERE bookmark_id = ?').run(state.id);
+        const insert = prep(
+          'INSERT OR IGNORE INTO bookmark_tags (bookmark_id, tag_id, source) SELECT ?, id, ? FROM tags WHERE id = ?',
+        );
+        for (const tag of state.tags) insert.run(state.id, tag.source, tag.tagId);
+        tagChangedIds.push(state.id);
+      }
+    }
+
+    for (let i = 0; i < tagChangedIds.length; i += TAG_BATCH) {
+      const chunk = tagChangedIds.slice(i, i + TAG_BATCH);
+      const query = `SELECT * FROM bookmarks WHERE id IN (${chunk.map(() => '?').join(',')})`;
+      const rows = (chunk.length === TAG_BATCH ? prep(query) : db.prepare(query)).all(...chunk) as any[];
+      for (const bookmark of mapBookmarks(rows)) syncFts(bookmark);
+    }
+
+    const removeOrphan = prep(
+      'DELETE FROM tags WHERE id = ? AND NOT EXISTS (SELECT 1 FROM bookmark_tags WHERE tag_id = ?)',
+    );
+    for (const tagId of new Set(createdTagIds)) removeOrphan.run(tagId, tagId);
+  });
+  restore();
+  return restoredIds;
+}
+
 // 硬删除（清空回收站时用）
 export function deleteBookmark(id: number): void {
   prep('DELETE FROM bookmarks WHERE id = ?').run(id);
@@ -788,8 +915,11 @@ export function revertAutoClassification(ids: number[]): void {
   revert(ids);
 }
 
-export function addTagToBookmarks(ids: number[], tag: string): void {
-  const tagId = ensureTag(tag);
+export function addTagToBookmarks(ids: number[], tag: string): { createdTagId: number | null } {
+  const normalizedTag = tag.trim();
+  const existing = prep('SELECT id FROM tags WHERE name = ?').get(normalizedTag) as { id: number } | undefined;
+  const tagId = existing?.id ?? ensureTag(normalizedTag);
+  const createdTagId = existing ? null : tagId;
   const now = Date.now();
   const tx = db.transaction((arr: number[]) => {
     const link = prep(
@@ -804,6 +934,7 @@ export function addTagToBookmarks(ids: number[], tag: string): void {
     }
   });
   tx(ids);
+  return { createdTagId };
 }
 
 export function setFavoriteMany(ids: number[], favorite: boolean): void {

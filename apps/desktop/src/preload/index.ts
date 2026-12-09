@@ -31,6 +31,11 @@ type ClassifyRulesConfig = {
   rules: ClassifyRule[];
   builtinCount: number;
 };
+type UndoKind = 'trash' | 'move' | 'tag' | 'favorite' | 'readState';
+type UndoDetail = { favorite: boolean } | { readState: ReadState };
+type UndoInfo = { id: number; kind: UndoKind; count: number; detail?: UndoDetail };
+type UndoableOperationResult = { undo: UndoInfo | null };
+type UndoRunResult = { kind: UndoKind; count: number; ids: number[] };
 
 function on(channel: 'capture:status', cb: (payload: QuickCaptureStatus) => void): () => void;
 function on(channel: 'capture:reveal', cb: (payload: number) => void): () => void;
@@ -69,19 +74,27 @@ const api = {
       ipcRenderer.invoke('bookmarks:create', input),
     update: (id: number, patch: any) => ipcRenderer.invoke('bookmarks:update', id, patch),
     visit: (id: number) => ipcRenderer.invoke('bookmarks:visit', id),
-    remove: (id: number) => ipcRenderer.invoke('bookmarks:delete', id),
-    removeMany: (ids: number[]) => ipcRenderer.invoke('bookmarks:deleteMany', ids),
+    remove: (id: number): Promise<UndoableOperationResult> => ipcRenderer.invoke('bookmarks:delete', id),
+    removeMany: (ids: number[]): Promise<UndoableOperationResult> => ipcRenderer.invoke('bookmarks:deleteMany', ids),
     purge: (ids: number[]) => ipcRenderer.invoke('bookmarks:purge', ids),
     restore: (ids: number[]) => ipcRenderer.invoke('bookmarks:restore', ids),
     emptyTrash: () => ipcRenderer.invoke('bookmarks:emptyTrash'),
     trashCount: () => ipcRenderer.invoke('bookmarks:trashCount'),
-    move: (ids: number[], categoryId: number | null) => ipcRenderer.invoke('bookmarks:move', ids, categoryId),
-    addTag: (ids: number[], tag: string) => ipcRenderer.invoke('bookmarks:addTag', ids, tag),
-    favoriteMany: (ids: number[], fav: boolean) => ipcRenderer.invoke('bookmarks:favoriteMany', ids, fav),
-    readStateMany: (ids: number[], rs: ReadState) => ipcRenderer.invoke('bookmarks:readStateMany', ids, rs),
+    move: (ids: number[], categoryId: number | null): Promise<UndoableOperationResult> =>
+      ipcRenderer.invoke('bookmarks:move', ids, categoryId),
+    addTag: (ids: number[], tag: string): Promise<UndoableOperationResult> =>
+      ipcRenderer.invoke('bookmarks:addTag', ids, tag),
+    favoriteMany: (ids: number[], fav: boolean): Promise<UndoableOperationResult> =>
+      ipcRenderer.invoke('bookmarks:favoriteMany', ids, fav),
+    readStateMany: (ids: number[], rs: ReadState): Promise<UndoableOperationResult> =>
+      ipcRenderer.invoke('bookmarks:readStateMany', ids, rs),
     reenrich: (id: number) => ipcRenderer.invoke('bookmarks:reenrich', id),
     reenrichMany: (ids: number[]) => ipcRenderer.invoke('bookmarks:reenrichMany', ids),
     importPaste: (text: string) => ipcRenderer.invoke('bookmarks:importPaste', text),
+  },
+  undo: {
+    run: (id?: number): Promise<UndoRunResult | null> => ipcRenderer.invoke('undo:run', id),
+    peek: (): Promise<Pick<UndoInfo, 'id' | 'kind' | 'count'> | null> => ipcRenderer.invoke('undo:peek'),
   },
   classify: {
     run: (ids?: number[]): Promise<{ processed: number; categorized: number; tagged: number }> =>

@@ -132,9 +132,9 @@ export function useItemActions(): (key: string, b: Bookmark, onDelete?: () => Pr
         cancelText: t('common.cancel'),
         onSubmit: async (tag) => {
           try {
-            await window.api.bookmarks.addTag([b.id], tag);
+            const result = await window.api.bookmarks.addTag([b.id], tag);
+            s.setUndoNotice(result.undo);
             await Promise.all([s.loadBookmarks(), s.loadTags()]);
-            message.success(t('bookmark.tagAdded'));
           } catch (error) {
             message.error(String(error instanceof Error ? error.message : error));
             throw error;
@@ -204,12 +204,11 @@ export function useItemActions(): (key: string, b: Bookmark, onDelete?: () => Pr
         await s.removeBookmark(b.id);
         await onDelete?.();
       }
-      message.success(t('bookmark.movedToTrash'));
     } else if (key.startsWith('move:')) {
       const cid = Number(key.slice(5)) || null;
-      await window.api.bookmarks.move([b.id], cid);
+      const result = await window.api.bookmarks.move([b.id], cid);
+      s.setUndoNotice(result.undo);
       await Promise.all([s.loadBookmarks(), s.loadCategories()]);
-      message.success(t('bookmark.moved'));
     }
   };
 }

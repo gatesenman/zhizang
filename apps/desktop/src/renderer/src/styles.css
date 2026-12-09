@@ -895,6 +895,7 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
 .zc-header .zc-logo { min-width: 0; font-size: 14px; }
 .zc-header .zc-logo-badge { width: 26px; height: 26px; font-size: 14px; }
 .zc-header .zc-menu-button, .zc-header .ant-input-affix-wrapper *, .zc-header .ant-tag, .zc-wincontrols { -webkit-app-region: no-drag; }
+.ant-message, .ant-message * { -webkit-app-region: no-drag; }
 .zc-wincontrols { display: flex; align-self: stretch; margin-left: 4px; }
 .zc-wincontrols button { width: 46px; border: 0; background: transparent; color: var(--zc-text, inherit); cursor: default; display: grid; place-items: center; box-shadow: none; }
 .zc-wincontrols svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
