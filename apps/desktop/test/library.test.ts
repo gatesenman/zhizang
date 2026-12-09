@@ -16,13 +16,14 @@ import { initDb, getDb, createBookmark, updateBookmark, queryBookmarks, getBookm
   listCategories, createCategory, categoryCounts, moveCategory, trashBookmarks,
   restoreBookmarks, purgeTrashedBookmarks, setSnapshot, getSnapshot, recordVisit,
   saveBookmarkNotes, moveBookmarks, tagCounts, listTags, renameTag, deleteTag,
+  queryBookmarkIds, setFavoriteMany, setReadStateMany,
   createSmartFolder, listSmartFolders, hashUrl, getSetting, setSetting, applyRemote,
   applyAutoClassification, acceptAutoClassification, revertAutoClassification,
   addTagToBookmarks, needsLocalClassification, changedSince } from '../src/main/db';
 import { askBookmarks, questionTerms, hasValidCitations } from '../src/main/assistant';
 import { importJson, exportJson, importCsv } from '../src/main/import-export';
 import { startBridge, stopBridge } from '../src/main/bridge';
-import type { LlmConfig } from '@zhicang/shared';
+import type { BookmarkQuery, LlmConfig } from '@zhicang/shared';
 const folder = mkdtempSync(join(tmpdir(), 'zhicang-test-'));
 const path = join(folder, 'library.db');
 const config: LlmConfig = { enabled: false, provider: 'custom', baseUrl: '', apiKey: '', model: '', temperature: 0.3, concurrency: 1 };
@@ -43,6 +44,16 @@ test('真实 SQLite：新增 → 去重 → 中文/笔记/标签检索 → 编�
   assert.throws(() => createBookmark({ url: 'javascript:alert(1)' }), /HTTP/);
 });
 
+test('slim 列表查询省略正文摘录，普通查询仍保留', () => {
+  const bookmark = createBookmark({
+    url: 'https://example.test/slim-query',
+    title: '精简列表测试',
+  });
+  updateBookmark(bookmark.id, { contentExcerpt: '较长的网页正文摘录' });
+  assert.equal(queryBookmarks({ ids: [bookmark.id] }).items[0].contentExcerpt, '较长的网页正文摘录');
+  assert.equal(queryBookmarks({ ids: [bookmark.id], slim: true }).items[0].contentExcerpt, undefined);
+});
+
 test('标题排序：使用不区分大小写的升序和降序', () => {
   const alpha = createBookmark({ url: 'https://sort.example.test/a', title: 'Alpha' });
   const bravo = createBookmark({ url: 'https://sort.example.test/b', title: 'bravo' });
@@ -50,6 +61,106 @@ test('标题排序：使用不区分大小写的升序和降序', () => {
   const ids = [alpha.id, bravo.id, charlie.id];
   assert.deepEqual(queryBookmarks({ ids, sort: 'title_asc' }).items.map((b) => b.id), ids);
   assert.deepEqual(queryBookmarks({ ids, sort: 'title_desc' }).items.map((b) => b.id), [...ids].reverse());
+});
+
+test('完整 ID 查询与分页查询在常用筛选和排序下顺序一致', () => {
+  const domain = 'query-ids.example.test';
+  const pinned = createBookmark({
+    url: `https://${domain}/pinned`,
+    title: 'Needle Zulu',
+    tags: ['query-ids-tag'],
+  });
+  updateBookmark(pinned.id, { pinned: true });
+  const alpha = createBookmark({
+    url: `https://${domain}/alpha`,
+    title: 'Needle Alpha',
+    tags: ['query-ids-tag'],
+  });
+  const other = createBookmark({
+    url: `https://${domain}/other`,
+    title: 'Other title',
+  });
+  const trashed = createBookmark({
+    url: `https://${domain}/trashed`,
+    title: 'Needle Trash',
+    tags: ['query-ids-tag'],
+  });
+  trashBookmarks([trashed.id]);
+
+  const compareWithPages = (query: BookmarkQuery): number[] => {
+    const pagedIds: number[] = [];
+    let offset = 0;
+    let total = 0;
+    do {
+      const page = queryBookmarks({ ...query, limit: 2, offset });
+      pagedIds.push(...page.items.map((bookmark) => bookmark.id));
+      total = page.total;
+      offset += 2;
+    } while (offset < total);
+    return pagedIds;
+  };
+  const queries: BookmarkQuery[] = [
+    { domain },
+    { domain, sort: 'title_asc' },
+    { domain, tag: 'query-ids-tag' },
+    { domain, keyword: 'Needle' },
+    { domain, trashed: true },
+  ];
+
+  for (const query of queries) {
+    assert.deepEqual(
+      queryBookmarkIds({ ...query, limit: 1, offset: 100 }),
+      compareWithPages(query),
+    );
+  }
+  assert.equal(queryBookmarkIds({ domain })[0], pinned.id);
+  const byTitle = queryBookmarkIds({ domain, sort: 'title_asc' });
+  assert.ok(byTitle.indexOf(alpha.id) < byTitle.indexOf(other.id));
+});
+
+test('批量操作支持 5000 个筛选结果且保持整批更新', () => {
+  const count = 5000;
+  const tag = 'query-ids-batch-5000';
+  const categoryName = '五千收藏批量分类';
+  const items = Array.from({ length: count }, (_, index) => ({
+    url: `https://query-ids-batch.example.test/${index}`,
+    title: `Batch bookmark ${String(index).padStart(5, '0')}`,
+    description: 'Bulk batch query test',
+    categoryId: 1,
+    tags: [tag],
+    createdAt: 1_700_000_000_000 + index,
+  }));
+  const imported = importJson(JSON.stringify({
+    categories: [{ id: 1, name: categoryName }],
+    bookmarks: items,
+  }));
+  assert.equal(imported.imported, count);
+  assert.equal(imported.skipped, 0);
+  getDb().prepare("UPDATE bookmarks SET ai_state = 'done' WHERE url LIKE 'https://query-ids-batch.example.test/%'").run();
+
+  const ids = queryBookmarkIds({ tag });
+  assert.equal(ids.length, count);
+  const category = listCategories().find((item) => item.name === categoryName)!;
+  const measure = (action: () => void): number => {
+    const start = Date.now();
+    action();
+    return Date.now() - start;
+  };
+  const assertFast = (duration: number, action: string): void => {
+    assert.ok(duration < 2000, `${action} took ${duration}ms`);
+  };
+
+  assertFast(measure(() => setFavoriteMany(ids, true)), 'favoriteMany');
+  assert.equal(queryBookmarks({ tag, favorite: true }).total, count);
+  assertFast(measure(() => moveBookmarks(ids, category.id)), 'moveBookmarks');
+  assert.equal(queryBookmarks({ tag, categoryId: category.id }).total, count);
+  assertFast(measure(() => setReadStateMany(ids, 'read')), 'readStateMany');
+  assert.equal(queryBookmarkIds({ tag, readState: 'read' }).length, count);
+  assertFast(measure(() => trashBookmarks(ids)), 'trashBookmarks');
+  assert.equal(queryBookmarks({ tag, trashed: true }).total, count);
+  assert.equal(queryBookmarkIds({ tag }).length, 0);
+  assertFast(measure(() => restoreBookmarks(ids)), 'restoreBookmarks');
+  assert.equal(queryBookmarkIds({ tag }).length, count);
 });
 
 test('标签：重命名修剪空格并刷新全文索引与收藏更新时间', () => {

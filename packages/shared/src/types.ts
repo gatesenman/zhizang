@@ -82,6 +82,7 @@ export interface BookmarkQuery {
   sort?: BookmarkSort;
   limit?: number;
   offset?: number;
+  slim?: boolean;
 }
 
 // 智能文件夹：按规则自动匹配收藏（不存实体关系，查询时动态过滤）

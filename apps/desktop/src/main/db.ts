@@ -919,10 +919,7 @@ function buildWhere(q: BookmarkQuery): { from: string; where: string[]; params: 
   return { from, where, params };
 }
 
-export function queryBookmarks(q: BookmarkQuery): { items: Bookmark[]; total: number } {
-  const { from, where, params } = buildWhere(q);
-  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-
+function bookmarkOrder(q: BookmarkQuery): string {
   let order = 'b.created_at DESC';
   switch (q.sort) {
     case 'created_asc':
@@ -946,6 +943,12 @@ export function queryBookmarks(q: BookmarkQuery): { items: Bookmark[]; total: nu
   }
   // 置顶优先（回收站视图不置顶）
   const pinnedFirst = q.trashed ? '' : 'b.pinned DESC, ';
+  return `${pinnedFirst}${order}, b.id ASC`;
+}
+
+export function queryBookmarks(q: BookmarkQuery): { items: Bookmark[]; total: number } {
+  const { from, where, params } = buildWhere(q);
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
   const total = (
     db.prepare(`SELECT COUNT(*) AS c ${from} ${whereSql}`).get(...params) as { c: number }
@@ -953,10 +956,25 @@ export function queryBookmarks(q: BookmarkQuery): { items: Bookmark[]; total: nu
 
   const limit = Number.isFinite(q.limit) ? Math.max(1, Math.min(100000, Math.floor(q.limit!))) : 50;
   const offset = Number.isFinite(q.offset) ? Math.max(0, Math.floor(q.offset!)) : 0;
+  const columns = q.slim
+    ? `b.id, b.url, b.url_hash, b.title, b.description, b.favicon, b.image, b.category_id,
+       b.status, b.ai_state, b.visited_at, b.created_at, b.updated_at, b.favorite, b.pinned,
+       b.read_state, b.notes, b.visit_count, b.snapshot, b.snapshot_at, b.http_status,
+       b.last_check_at, b.sort_index, b.deleted_at, b.auto_category`
+    : 'b.*';
   const rows = db
-    .prepare(`SELECT b.* ${from} ${whereSql} ORDER BY ${pinnedFirst}${order} LIMIT ? OFFSET ?`)
+    .prepare(`SELECT ${columns} ${from} ${whereSql} ORDER BY ${bookmarkOrder(q)} LIMIT ? OFFSET ?`)
     .all(...params, limit, offset) as any[];
   return { items: mapBookmarks(rows), total };
+}
+
+export function queryBookmarkIds(q: BookmarkQuery): number[] {
+  const { from, where, params } = buildWhere(q);
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const rows = db
+    .prepare(`SELECT b.id ${from} ${whereSql} ORDER BY ${bookmarkOrder(q)}`)
+    .all(...params) as { id: number }[];
+  return rows.map((row) => row.id);
 }
 
 // 取下一批待处理 AI 任务
