@@ -229,7 +229,7 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
           <div className="zc-empty zc-reader-loading" role="status" aria-live="polite"><Spin indicator={<LoadingOutlined spin />} /><Typography.Text type="secondary">{t('preview.extracting')}</Typography.Text></div>
         ) : reader ? (
             <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-              <div style={{ padding: '6px 12px', display: 'flex', gap: 8, alignItems: 'center', borderBottom: '1px solid rgba(0,0,0,0.06)' }}>
+              <div style={{ padding: '6px 12px', display: 'flex', gap: 8, alignItems: 'center', borderBottom: '1px solid var(--zc-line)' }}>
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('preview.readerStyle')}:</Typography.Text>
                 <Segmented
                   size="small"
@@ -246,7 +246,7 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
                 title={lang === 'zh' ? '离线阅读内容（沙箱隔离）' : 'Sandboxed offline reader'}
                 sandbox=""
                 referrerPolicy="no-referrer"
-                style={{ flex: 1, border: 0, width: '100%', background: readerTheme === 'dark' ? '#1a1a2e' : readerTheme === 'warm' ? '#faf5eb' : '#fff' }}
+                style={{ flex: 1, border: 0, width: '100%' }}
                 srcDoc={`<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline';"><style>body{max-width:780px;margin:auto;padding:28px;font:15px/1.85 system-ui,sans-serif;overflow-wrap:anywhere;background:${readerTheme === 'dark' ? '#1a1a2e' : readerTheme === 'warm' ? '#faf5eb' : '#fff'};color:${readerTheme === 'dark' ? '#e0e0e0' : '#242c3d'}}img,video,table{max-width:100%;height:auto}pre{white-space:pre-wrap}h1{font-size:24px;line-height:1.4}a{color:#8175df}</style></head><body><h1>${reader.title.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!))}</h1>${reader.html}</body></html>`}
               />
             </div>
