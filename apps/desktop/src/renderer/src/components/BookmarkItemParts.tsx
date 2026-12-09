@@ -18,6 +18,7 @@ import {
   CopyOutlined,
   TagsOutlined,
   EditOutlined,
+  LinkOutlined,
 } from '@ant-design/icons';
 import type { Bookmark } from '@zhicang/shared';
 import { useStore } from '../store';
@@ -65,6 +66,7 @@ export function contextMenuItems(
     ];
   }
   const hint = (keys: string): React.ReactElement => <kbd className="zc-shortcut-kbd">{formatKeys(keys, platform)}</kbd>;
+  const hasAttention = b.status === 'dead' || b.fetchState === 'failed' || !!b.finalUrl;
   return [
     { key: 'preview', icon: <EyeOutlined />, label: t('bookmark.preview'), extra: hint('Space') },
     { key: 'open', icon: <ExportOutlined />, label: t('bookmark.openInBrowser'), extra: hint('Enter') },
@@ -101,6 +103,12 @@ export function contextMenuItems(
     { key: 'snapshot', icon: <SaveOutlined />, label: t('bookmark.saveSnapshot') },
     { key: 'check', icon: <WarningFilled />, label: t('bookmark.checkLink') },
     { key: 'reenrich', icon: <ReloadOutlined />, label: t('bookmark.reenrich') },
+    ...(hasAttention ? [
+      { type: 'divider' as const },
+      { key: 'retryFetch', icon: <ReloadOutlined />, label: t('linkStatus.retry') },
+      { key: 'useArchive', icon: <LinkOutlined />, label: t('linkStatus.useArchive') },
+      ...(b.finalUrl ? [{ key: 'useFinalUrl', icon: <LinkOutlined />, label: t('linkStatus.useFinalUrl') }] : []),
+    ] : []),
     { type: 'divider' },
     { key: 'delete', icon: <DeleteOutlined />, label: t('bookmark.moveToTrash'), danger: true, extra: hint('Delete') },
   ];
@@ -164,6 +172,25 @@ export function useItemActions(): (key: string, b: Bookmark, onDelete?: () => Pr
     else if (key === 'reenrich') {
       await window.api.bookmarks.reenrich(b.id);
       message.info(t('bookmark.queuedAi'));
+    } else if (key === 'retryFetch') {
+      const result = await window.api.bookmarks.retryFetch([b.id]);
+      await Promise.all([s.loadBookmarks(), s.refreshSidebarCounts()]);
+      message.info(t('linkStatus.retryQueued', { n: result.queued }));
+    } else if (key === 'useArchive') {
+      const result = await window.api.bookmarks.useArchive([b.id]);
+      await Promise.all([s.loadBookmarks(), s.refreshSidebarCounts()]);
+      message.info(t('linkStatus.archiveResult', {
+        replaced: result.replaced,
+        missing: result.missing.length,
+        failed: result.failed.length,
+      }));
+    } else if (key === 'useFinalUrl') {
+      const result = await window.api.bookmarks.useFinalUrl([b.id]);
+      await Promise.all([s.loadBookmarks(), s.refreshSidebarCounts()]);
+      message.info(t('linkStatus.finalUrlResult', {
+        replaced: result.replaced,
+        failed: result.failed.length,
+      }));
     } else if (key === 'snapshot') {
       message.loading({ content: t('bookmark.snapshotLoading'), key: 'snap' });
       try {

@@ -29,6 +29,12 @@ erDiagram
     int snapshot
     int auto_category
     int local_classified_at
+    text fetch_state
+    text fetch_error
+    int fetch_attempts
+    int next_fetch_at
+    text final_url
+    text original_url
     int created_at
   }
   categories {
@@ -80,6 +86,7 @@ erDiagram
 ### 关键表说明
 
 - **bookmarks**：核心表。`url_hash` 唯一（去重）；软删除用 `deleted_at`；`ai_state` ∈ `pending/processing/done/failed/skipped`；`status` ∈ `active/dead/archived`；星标/置顶/已读/备注/访问计数/排序等均为后续增量列。`auto_category=1` 表示分类由本地整理设置且尚未确认；`local_classified_at` 记录分类器运行时间，后台自动路径只处理其值为 NULL 的收藏。
+- **本地抓取状态**：`fetch_state` 为 `ok/failed`，并配套 `fetch_error`、`fetch_attempts`、`next_fetch_at`、`final_url` 与 `original_url`。`idx_bookmarks_fetch(fetch_state, next_fetch_at)` 支撑重试调度；这些列只在桌面本地维护，不加入 `SyncPushItem`。
 - **bookmark_tags**：收藏与标签的关联表；`source` 为本地来源标记（`user` / `auto`）。自动整理使用插入忽略，不替换既有用户标签；接受后改为 `user`，撤回只删除 `auto` 关联。
 - **fts_bookmarks**：FTS5 虚拟表（`tokenize='unicode61'`），索引 `title/description/content_excerpt/url/tags`，支撑全文搜索；启动时若检测到旧的 `content=''` 外部内容表会重建为标准内容表以支持 DELETE/UPDATE。
 - **smart_folders**：智能文件夹仅存规则（`rule` 为 JSON 的 `SmartFolderRule`），查询时动态过滤，不落实体关系。规则维度：关键词、标签（任一）、域名、分类、星标、已读状态、`status`（含 `dead` 失效链接）、`recentDays`（最近 N 天新增）、`hasAi`（是否已 AI 富化，对应 `ai_state='done'`）。
@@ -92,7 +99,7 @@ erDiagram
 ### 索引与读写性能约定
 
 - 连接参数：`journal_mode = WAL`、`synchronous = NORMAL`（WAL 下不会损坏库，仅断电可能丢最后一次提交）、`foreign_keys = ON`。
-- 索引：`idx_bookmarks_list(deleted_at, pinned DESC, created_at DESC)` 让默认列表按索引顺序取一页；`idx_bookmark_tags_tag(tag_id)` 支撑标签筛选与计数；`idx_bookmarks_updated(updated_at)` 支撑增量同步。均为 `CREATE INDEX IF NOT EXISTS`，老库启动时自动补建。
+- 索引：`idx_bookmarks_list(deleted_at, pinned DESC, created_at DESC)` 让默认列表按索引顺序取一页；`idx_bookmark_tags_tag(tag_id)` 支撑标签筛选与计数；`idx_bookmarks_updated(updated_at)` 支撑增量同步；`idx_bookmarks_fetch(fetch_state, next_fetch_at)` 支撑抓取重试。均为 `CREATE INDEX IF NOT EXISTS`，老库启动时自动补建。
 - 预编译语句：`db.ts` 内静态 SQL 统一走 `prep()` 缓存；占位符数量可变的动态 SQL 仍用 `db.prepare`，避免缓存无界增长。`initDb()` 重新打开库时清空缓存。
 - 标签读取：列表、导出、`changedSince`、`listBookmarksForGraph`、`nextPendingBookmarks` 通过 `tagsByBookmark()` 每 500 条一次查询取回标签及自动来源，不再逐条查询。
 - 标签维护：preload 的 `tags.rename(oldName, newName)` / `tags.remove(name)` 分别调用 `tags:rename` / `tags:delete`。`renameTag()` 修剪名称，在一个事务内重命名或将旧标签关联合并到已存在的新标签；`deleteTag()` 删除标签并级联清理关联。两者都会递增受影响收藏的 `updated_at` 并重建其 FTS 行；行为由 `test/library.test.ts` 覆盖。
@@ -106,8 +113,8 @@ erDiagram
 
 桌面端 / 后端 / 门户共用，保证契约一致。核心类型：
 
-- `Bookmark` / `Category` / `Tag`：领域实体。`Bookmark.autoCategory` 与 `Bookmark.autoTags` 反映本地待确认的分类和自动标签，不属于 `SyncPushItem`。
-- `BookmarkQuery`：统一查询条件（关键词、分类、标签、域名、状态、星标、已读、置顶、回收站、时间区间、`recentDays` 最近 N 天、`hasAi` 是否已富化、排序、分页及 `slim`）。`slim: true` 用于列表查询，在映射结果中省略 `contentExcerpt`；未设置时保留完整摘录。`buildWhere()`（`db.ts`）将 `recentDays` 转为 `created_at >= now - N*86400000`，`hasAi` 映射为 `ai_state ='done'` / `!='done'`。
+- `Bookmark` / `Category` / `Tag`：领域实体。`Bookmark.autoCategory` 与 `Bookmark.autoTags` 反映本地待确认的分类和自动标签；`fetchState` / `fetchError` / `fetchAttempts` / `nextFetchAt` / `finalUrl` / `originalUrl` 是本地抓取状态，均不属于 `SyncPushItem`。
+- `BookmarkQuery`：统一查询条件（关键词、分类、标签、域名、状态、星标、已读、置顶、回收站、`needsAttention`、时间区间、`recentDays` 最近 N 天、`hasAi` 是否已富化、排序、分页及 `slim`）。`needsAttention` 只查未删除且抓取失败、链接失效或有跳转目标的收藏。`slim: true` 用于列表查询，在映射结果中省略 `contentExcerpt`；未设置时保留完整摘录。`buildWhere()`（`db.ts`）将 `recentDays` 转为 `created_at >= now - N*86400000`，`hasAi` 映射为 `ai_state ='done'` / `!='done'`。
 - `BookmarkSort`：`created_desc | created_asc | title_asc | title_desc | visited_desc | visit_count_desc | manual`；标题排序按不区分大小写的顺序比较。
 - `SmartFolder` / `SmartFolderRule`：智能文件夹规则（含 `status` / `recentDays` / `hasAi` 增量维度）。
 - `StatsOverview` / `LinkCheckResult`：统计与探活结果。

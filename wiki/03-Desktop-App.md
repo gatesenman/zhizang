@@ -72,6 +72,14 @@ apps/desktop/src/
 - SQLite 用 `bookmarks.auto_category`、`bookmarks.local_classified_at` 与 `bookmark_tags.source` 保存本地来源。卡片、表格与预览以“自动”标记 / 虚线标签提示来源；预览和批量菜单可一键接受或撤回。设置 →「自动整理」可启停后台整理、手动整理未分类收藏，以及维护域名、关键词、候选分类和标签规则。
 - 相关源码：`main/{auto-classify,graph,db,index}.ts`、`preload/index.ts`、`renderer/src/components/{BookmarkItemParts,BookmarkPanel,BookmarkTable,WebPreview,ListToolbar,SettingsView}.tsx`、`renderer/src/{i18n.tsx,styles.css}`。测试：`test/{auto-classify,library}.test.ts`。
 
+### 抓取状态与需要处理视图（#23）
+
+- 每条收藏保存本地抓取状态、错误码、尝试次数、下次重试时间、有效跳转地址和替换前地址；这些字段只留在本机，不进入云同步载荷。
+- 主进程每分钟调度最多 50 条到期重试，并在每 15 秒的网络轮询中补查到期项；离线转在线及系统恢复时最多重新排队 200 条等待联网的收藏。退避间隔逐步增长，最多重试 5 次（含初次共 6 次尝试）；TLS 及不可重试 HTTP 状态不会自动重试。
+- `bookmarks:attentionCount` 提供侧栏计数；`BookmarkQuery.needsAttention` 汇集抓取失败、失效及已重定向链接。侧栏「需要处理」支持批量重试、使用 Wayback 存档地址和移入回收站；详情与右键菜单还可更新为已知跳转地址。
+- preload 暴露 `bookmarks.retryFetch(ids)`、`bookmarks.useArchive(ids)` 与 `bookmarks.useFinalUrl(ids)`。替换地址会保留最初 URL 并检查重复；`bookmark:updated` 的合并刷新同步更新列表和侧栏计数。
+- 相关源码：`main/{fetch-status,enrich,db,index}.ts`、`preload/index.ts`、`renderer/src/{store.ts,i18n.tsx}`、`renderer/src/components/{Sidebar,ListToolbar,BookmarkPanel,BookmarkTable,BookmarkItemParts,LinkStatusBadge,WebPreview}.tsx`。测试：`test/{fetch-status,library,store,library-components}.test.ts`。
+
 ### 定时自动云同步
 
 `sync.ts` 在手动同步（`runSync`）之外提供定时自动同步：
