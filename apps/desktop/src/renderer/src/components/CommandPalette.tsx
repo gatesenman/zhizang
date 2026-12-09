@@ -12,6 +12,7 @@ import {
   SyncOutlined,
   BarChartOutlined,
   ExportOutlined,
+  DeploymentUnitOutlined,
 } from '@ant-design/icons';
 import { useStore } from '../store';
 import { domainOf } from '../util';
@@ -31,12 +32,14 @@ export default function CommandPalette({
   onAdd,
   onSettings,
   onStats,
+  onGraph,
 }: {
   open: boolean;
   onClose: () => void;
   onAdd: () => void;
   onSettings: () => void;
   onStats: () => void;
+  onGraph: () => void;
 }): React.ReactElement {
   const { t } = useI18n();
   const [q, setQ] = useState('');
@@ -44,6 +47,7 @@ export default function CommandPalette({
   const inputRef = useRef<any>(null);
   const setNav = useStore((s) => s.setNav);
   const setView = useStore((s) => s.setView);
+  const setAppView = useStore((s) => s.setAppView);
   const toggleDark = useStore((s) => s.toggleDark);
   const runSync = useStore((s) => s.runSync);
   const setQuery = useStore((s) => s.setQuery);
@@ -70,10 +74,11 @@ export default function CommandPalette({
       { key: 'list', icon: <AppstoreOutlined />, label: t('cmd.toList'), run: () => setView('list') },
       { key: 'dark', icon: <BulbOutlined />, label: t('cmd.toggleTheme'), run: toggleDark },
       { key: 'sync', icon: <SyncOutlined />, label: t('cmd.syncNow'), run: () => void runSync() },
+      { key: 'graph', icon: <DeploymentUnitOutlined />, label: t('cmd.openGraph'), run: onGraph },
       { key: 'stats', icon: <BarChartOutlined />, label: t('cmd.openStats'), run: onStats },
       { key: 'settings', icon: <SettingOutlined />, label: t('cmd.openSettings'), run: onSettings },
     ],
-    [onAdd, onSettings, onStats, setNav, setView, toggleDark, runSync, t],
+    [onAdd, onSettings, onStats, onGraph, setNav, setView, toggleDark, runSync, t],
   );
 
   const isSearch = q.trim().length > 0;
@@ -101,7 +106,7 @@ export default function CommandPalette({
   const exec = (row: Row): void => {
     if (row.type === 'action') row.cmd.run();
     else {
-      select(row.id);
+      void select(row.id).then(() => setAppView('library'));
       void visit(row.id);
     }
     onClose();

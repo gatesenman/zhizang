@@ -56,6 +56,32 @@ test('界面偏好持久化到本地，切换不修改业务数据', () => {
   assert.equal(memory.get('zc-dark'), useStore.getState().dark ? '1' : '0');
 });
 
+test('独立视图切换保留列表选择，侧栏导航返回收藏列表', async () => {
+  const selected = { id: 7, title: 'selected' } as any;
+  useStore.setState({
+    appView: 'library',
+    settingsTab: 'general',
+    nav: { type: 'all' },
+    query: {},
+    selectedId: 7,
+    selected,
+    selectedIds: [7],
+    selectionAnchor: 7,
+  });
+  useStore.getState().setAppView('settings', 'shortcuts');
+  assert.equal(useStore.getState().appView, 'settings');
+  assert.equal(useStore.getState().settingsTab, 'shortcuts');
+  assert.equal(useStore.getState().selectedId, 7);
+  assert.deepEqual(useStore.getState().selectedIds, [7]);
+  useStore.getState().setAppView('library');
+  assert.equal(useStore.getState().selectedId, 7);
+  assert.deepEqual(useStore.getState().selectedIds, [7]);
+
+  window.api = { bookmarks: { query: async () => ({ items: [], total: 0 }) } } as any;
+  await useStore.getState().setNav({ type: 'favorite' });
+  assert.equal(useStore.getState().appView, 'library');
+});
+
 
 test('筛选变化清空旧多选；清除全部条件保留收件箱范围；全库搜索明确退出范围', async () => {
   const queries: any[] = [];

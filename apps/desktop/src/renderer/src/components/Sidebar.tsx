@@ -15,6 +15,9 @@ import {
   MoreOutlined,
   CaretRightOutlined,
   CaretDownOutlined,
+  DeploymentUnitOutlined,
+  BarChartOutlined,
+  SettingOutlined,
 } from '@ant-design/icons';
 import { useStore, type NavKey } from '../store';
 import type { Category } from '@zhicang/shared';
@@ -145,8 +148,10 @@ export default function Sidebar(): React.ReactElement {
   const smartFolders = useStore((s) => s.smartFolders);
   const trashCnt = useStore((s) => s.trashCnt);
   const nav = useStore((s) => s.nav);
+  const appView = useStore((s) => s.appView);
   const query = useStore((s) => s.query);
   const setNav = useStore((s) => s.setNav);
+  const setAppView = useStore((s) => s.setAppView);
   const toggleTagFilter = useStore((s) => s.toggleTagFilter);
   const loadCategories = useStore((s) => s.loadCategories);
   const loadTags = useStore((s) => s.loadTags);
@@ -159,7 +164,7 @@ export default function Sidebar(): React.ReactElement {
   // 父分类默认折叠，仅记录被用户展开的节点，避免侧栏一次铺开过长
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
 
-  const is = (k: NavKey['type']): boolean => nav.type === k;
+  const is = (k: NavKey['type']): boolean => appView === 'library' && nav.type === k;
   const activeTags = query.tags ?? [];
 
   // 由扁平分类列表（parentId）构建父→子映射，用于在侧栏渲染多级目录树
@@ -419,7 +424,7 @@ export default function Sidebar(): React.ReactElement {
           <div>
             <NavItem
               categoryId={c.id}
-              active={nav.type === 'category' && nav.id === c.id}
+              active={appView === 'library' && nav.type === 'category' && nav.id === c.id}
               indent={depth}
               draggable
               onDragStartItem={(e) => {
@@ -459,6 +464,7 @@ export default function Sidebar(): React.ReactElement {
 
   return (
     <div className="zc-sider">
+      <div className="zc-sider-scroll">
       <div className="zc-nav-group">
         <NavItem active={is('inbox')} icon={<InboxOutlined />} label="待整理收件箱" count={categories.filter((c) => c.isSystem).reduce((n, c) => n + (categoryCounts[c.id] ?? 0), 0)} onClick={() => setNav({ type: 'inbox' })} />
         <NavItem active={is('all')} icon={<AppstoreOutlined />} label={t('sidebar.navAll')} onClick={() => setNav({ type: 'all' })} />
@@ -505,7 +511,7 @@ export default function Sidebar(): React.ReactElement {
             {smartFolders.map((f) => (
               <NavItem
                 key={f.id}
-                active={nav.type === 'smart' && nav.id === f.id}
+                active={appView === 'library' && nav.type === 'smart' && nav.id === f.id}
                 icon={<ThunderboltOutlined style={{ color: f.color ?? '#722ed1' }} />}
                 label={f.name}
                 onClick={() => setNav({ type: 'smart', id: f.id })}
@@ -536,7 +542,7 @@ export default function Sidebar(): React.ReactElement {
           </Typography.Text>
         )}
         {tags.map((tg) => {
-          const checked = activeTags.includes(tg.name);
+          const checked = appView === 'library' && activeTags.includes(tg.name);
           return (
             <Dropdown
               key={tg.id}
@@ -555,7 +561,10 @@ export default function Sidebar(): React.ReactElement {
             >
               <AntTag.CheckableTag
                 checked={checked}
-                onChange={() => toggleTagFilter(tg.name)}
+                onChange={() => {
+                  setAppView('library');
+                  void toggleTagFilter(tg.name);
+                }}
                 style={checked ? { background: tagColor(tg.name), borderColor: tagColor(tg.name) } : { borderColor: tagColor(tg.name), color: tagColor(tg.name) }}
               >
                 {tg.name}
@@ -564,6 +573,13 @@ export default function Sidebar(): React.ReactElement {
             </Dropdown>
           );
         })}
+      </div>
+      </div>
+
+      <div className="zc-sider-footer">
+        <NavItem active={appView === 'graph'} icon={<DeploymentUnitOutlined />} label={t('sidebar.viewGraph')} onClick={() => setAppView('graph')} />
+        <NavItem active={appView === 'stats'} icon={<BarChartOutlined />} label={t('sidebar.viewStats')} onClick={() => setAppView('stats')} />
+        <NavItem active={appView === 'settings'} icon={<SettingOutlined />} label={t('sidebar.viewSettings')} onClick={() => setAppView('settings')} />
       </div>
 
       <Modal

@@ -29,6 +29,8 @@ export type NavKey =
   | { type: 'category'; id: number }
   | { type: 'smart'; id: number };
 
+export type AppView = 'library' | 'graph' | 'stats' | 'settings';
+
 interface State {
   categories: Category[];
   categoryCounts: Record<number, number>;
@@ -41,6 +43,8 @@ interface State {
   query: BookmarkQuery;
   nav: NavKey;
   view: 'list' | 'card';
+  appView: AppView;
+  settingsTab: string;
   dark: boolean;
   selectedId: number | null;
   selected: Bookmark | null;
@@ -66,6 +70,7 @@ interface State {
   setNav: (nav: NavKey) => Promise<void>;
   toggleTagFilter: (tag: string) => Promise<void>;
   setView: (v: 'list' | 'card') => void;
+  setAppView: (view: AppView, settingsTab?: string) => void;
   toggleDark: () => void;
   select: (id: number | null) => Promise<void>;
   visit: (id: number) => Promise<void>;
@@ -145,6 +150,8 @@ export const useStore = create<State>((set, get) => ({
   query: { sort: 'created_desc', limit: PAGE_SIZE, offset: 0 },
   nav: { type: 'all' },
   view: localStorage.getItem('zc-view') === 'list' ? 'list' : 'card',
+  appView: 'library',
+  settingsTab: 'general',
   dark: localStorage.getItem('zc-dark') === '1',
   selectedId: null,
   selected: null,
@@ -218,7 +225,7 @@ export const useStore = create<State>((set, get) => ({
   setNav: async (nav) => {
     const query = navToQuery(nav, get().query);
     ++selectionRequest;
-    set({ nav, query, selectedIds: [], selectionAnchor: null, selectedId: null, selected: null });
+    set({ appView: 'library', nav, query, selectedIds: [], selectionAnchor: null, selectedId: null, selected: null });
     await get().loadBookmarks();
   },
 
@@ -246,6 +253,10 @@ export const useStore = create<State>((set, get) => ({
   },
 
   setView: (v) => { localStorage.setItem('zc-view', v); set({ view: v }); },
+  setAppView: (appView, settingsTab) => set({
+    appView,
+    ...(settingsTab === undefined ? {} : { settingsTab }),
+  }),
   toggleDark: () => { const dark = !get().dark; localStorage.setItem('zc-dark', dark ? '1' : '0'); set({ dark }); },
 
   select: async (id) => {
