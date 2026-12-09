@@ -18,6 +18,7 @@ import {
   listBookmarksForGraph,
   listCategories,
 } from './db';
+import type { ClassifyInput } from './auto-classify';
 import { netFetch } from './net-fetch';
 
 export interface GraphDoc {
@@ -29,6 +30,7 @@ export interface GraphDoc {
   categoryId: number | null;
   favorite: boolean;
   tags: string[];
+  autoCategory: boolean;
 }
 
 function hostOf(url: string): string {
@@ -154,6 +156,40 @@ function getLexicalIndex(): LexicalIndex {
   tfidf.fit(texts);
   lexicalIndex = { version, docs, tfidf, vecs: texts.map((t) => tfidf.encode(t)) };
   return lexicalIndex;
+}
+
+let categoryVoteCache: { createdAt: number; index: LexicalIndex } | null = null;
+
+function getCategoryVoteIndex(): LexicalIndex {
+  const now = Date.now();
+  if (categoryVoteCache && now - categoryVoteCache.createdAt < 30_000) return categoryVoteCache.index;
+  const index = getLexicalIndex();
+  categoryVoteCache = { createdAt: now, index };
+  return index;
+}
+
+export function categoryVotes(
+  input: ClassifyInput,
+  excludeId: number,
+  k = 8,
+): { categoryId: number; score: number }[] {
+  if (k <= 0) return [];
+  const index = getCategoryVoteIndex();
+  const query = index.tfidf.encode(docText(input));
+  const nearest = index.docs
+    .map((doc, i) => ({ doc, score: cosineSparse(query, index.vecs[i]) }))
+    .filter((item) => item.doc.id !== excludeId && item.doc.categoryId != null && !item.doc.autoCategory)
+    .sort((a, b) => b.score - a.score || a.doc.id - b.doc.id)
+    .slice(0, k);
+  const totals = new Map<number, number>();
+  for (const { doc, score } of nearest) {
+    if (doc.categoryId != null) {
+      totals.set(doc.categoryId, (totals.get(doc.categoryId) ?? 0) + score / k);
+    }
+  }
+  return [...totals.entries()]
+    .map(([categoryId, score]) => ({ categoryId, score }))
+    .sort((a, b) => b.score - a.score || a.categoryId - b.categoryId);
 }
 
 // ---------- API 嵌入（OpenAI 兼容 /embeddings） ----------

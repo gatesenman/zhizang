@@ -16,7 +16,9 @@ import { initDb, getDb, createBookmark, updateBookmark, queryBookmarks, getBookm
   listCategories, createCategory, categoryCounts, moveCategory, trashBookmarks,
   restoreBookmarks, purgeTrashedBookmarks, setSnapshot, getSnapshot, recordVisit,
   saveBookmarkNotes, moveBookmarks, tagCounts, listTags, renameTag, deleteTag,
-  createSmartFolder, listSmartFolders, hashUrl, getSetting, setSetting, applyRemote } from '../src/main/db';
+  createSmartFolder, listSmartFolders, hashUrl, getSetting, setSetting, applyRemote,
+  applyAutoClassification, acceptAutoClassification, revertAutoClassification,
+  addTagToBookmarks, needsLocalClassification, changedSince } from '../src/main/db';
 import { askBookmarks, questionTerms, hasValidCitations } from '../src/main/assistant';
 import { importJson, exportJson, importCsv } from '../src/main/import-export';
 import { startBridge, stopBridge } from '../src/main/bridge';
@@ -92,6 +94,88 @@ test('分类：未分类含 NULL，父目录包含子孙，禁止循环移动', 
   const b = createBookmark({ url: 'https://example.test/work', categoryId: child.id });
   assert.ok(queryBookmarks({ categoryId: parent.id }).items.some((x) => x.id === b.id));
   assert.throws(() => moveCategory(parent.id, child.id, 0), /子分类/);
+});
+
+test('本地自动整理：仅填充空分类，保留来源并保护手动编辑', () => {
+  const automatic = createCategory('本地自动分类', null);
+  const manual = createCategory('本地手动分类', null);
+
+  const bookmark = createBookmark({ url: 'https://example.test/local-classify-tags' });
+  assert.equal(bookmark.autoCategory, false);
+  assert.deepEqual(bookmark.autoTags, []);
+  const applied = applyAutoClassification(bookmark.id, {
+    categoryId: automatic.id,
+    tags: ['auto-retained', 'auto-removed'],
+  });
+  assert.deepEqual(applied, { categoryApplied: true, tagsAdded: 2 });
+  assert.equal(needsLocalClassification(bookmark.id), false);
+  assert.equal(getBookmark(bookmark.id)?.autoCategory, true);
+  assert.deepEqual(getBookmark(bookmark.id)?.autoTags, ['auto-removed', 'auto-retained']);
+
+  updateBookmark(bookmark.id, { tags: ['auto-retained', 'manual-new'] });
+  assert.deepEqual(getBookmark(bookmark.id)?.autoTags, ['auto-retained']);
+  assert.deepEqual(getBookmark(bookmark.id)?.tags, ['auto-retained', 'manual-new']);
+  addTagToBookmarks([bookmark.id], 'auto-retained');
+  assert.deepEqual(getBookmark(bookmark.id)?.autoTags, []);
+
+  const changed = createBookmark({ url: 'https://example.test/local-classify-manual-category' });
+  applyAutoClassification(changed.id, { categoryId: automatic.id, tags: ['auto-tag'] });
+  updateBookmark(changed.id, { categoryId: manual.id, autoCategory: false });
+  applyAutoClassification(changed.id, { categoryId: automatic.id, tags: ['another-auto-tag'] });
+  assert.equal(getBookmark(changed.id)?.categoryId, manual.id);
+  assert.equal(getBookmark(changed.id)?.autoCategory, false);
+
+  const moved = createBookmark({ url: 'https://example.test/local-classify-move' });
+  applyAutoClassification(moved.id, { categoryId: automatic.id, tags: [] });
+  moveBookmarks([moved.id], manual.id);
+  applyAutoClassification(moved.id, { categoryId: automatic.id, tags: [] });
+  assert.equal(getBookmark(moved.id)?.categoryId, manual.id);
+  assert.equal(getBookmark(moved.id)?.autoCategory, false);
+
+  const alreadyCategorized = createBookmark({ url: 'https://example.test/local-classify-non-null', categoryId: manual.id });
+  applyAutoClassification(alreadyCategorized.id, { categoryId: automatic.id, tags: ['suggested'] });
+  assert.equal(getBookmark(alreadyCategorized.id)?.categoryId, manual.id);
+  assert.equal(getBookmark(alreadyCategorized.id)?.autoCategory, false);
+});
+
+test('本地自动整理：接受转为用户数据，撤回只删除自动标签和自动分类', () => {
+  const category = createCategory('自动接受撤回分类', null);
+  const accepted = createBookmark({ url: 'https://example.test/local-classify-accept', tags: ['user-kept'] });
+  applyAutoClassification(accepted.id, { categoryId: category.id, tags: ['user-kept', 'auto-accepted'] });
+  getDb().prepare('UPDATE bookmarks SET updated_at = 1 WHERE id = ?').run(accepted.id);
+  acceptAutoClassification([accepted.id]);
+  assert.equal(getBookmark(accepted.id)?.autoCategory, false);
+  assert.deepEqual(getBookmark(accepted.id)?.autoTags, []);
+  assert.deepEqual(getBookmark(accepted.id)?.tags, ['auto-accepted', 'user-kept']);
+  assert.ok((getBookmark(accepted.id)?.updatedAt ?? 0) > 1);
+
+  const reverted = createBookmark({ url: 'https://example.test/local-classify-revert', tags: ['user-preserved'] });
+  applyAutoClassification(reverted.id, { categoryId: category.id, tags: ['user-preserved', 'auto-removed'] });
+  getDb().prepare('UPDATE bookmarks SET updated_at = 1 WHERE id = ?').run(reverted.id);
+  revertAutoClassification([reverted.id]);
+  const result = getBookmark(reverted.id)!;
+  assert.equal(result.categoryId, null);
+  assert.equal(result.autoCategory, false);
+  assert.deepEqual(result.tags, ['user-preserved']);
+  assert.deepEqual(result.autoTags, []);
+  assert.ok(result.updatedAt > 1);
+  assert.equal(needsLocalClassification(reverted.id), false);
+});
+
+test('远端分类更新清除本地自动标记，自动时间戳阻止自动路径重跑', () => {
+  const automatic = createCategory('远端自动分类', null);
+  const remoteCategory = createCategory('远端手动分类', null);
+  const bookmark = createBookmark({ url: 'https://example.test/local-classify-remote' });
+  applyAutoClassification(bookmark.id, { categoryId: automatic.id, tags: ['remote-tag'] });
+  const remoteItem = changedSince(0).find((item) => item.urlHash === bookmark.urlHash)!;
+  applyRemote([{
+    ...remoteItem,
+    categoryName: remoteCategory.name,
+    updatedAt: Date.now() + 1000,
+  }]);
+  assert.equal(getBookmark(bookmark.id)?.categoryId, remoteCategory.id);
+  assert.equal(getBookmark(bookmark.id)?.autoCategory, false);
+  assert.equal(needsLocalClassification(bookmark.id), false);
 });
 
 test('回收站：只永久删除指定项，不清空其他项，拒绝直接硬删正常收藏', () => {

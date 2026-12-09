@@ -67,7 +67,10 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
   const batch = async (task: () => Promise<void>, success: string): Promise<void> => {
     if (batchBusy) return;
     setBatchBusy(true);
-    try { await task(); message.success(success); } catch (e) { message.error('操作未完成或刷新失败：' + cleanIpcError(e)); }
+    try {
+      await task();
+      if (success) message.success(success);
+    } catch (e) { message.error('操作未完成或刷新失败：' + cleanIpcError(e)); }
     finally { setBatchBusy(false); }
   };
   const checkedAction = async (task: () => Promise<void>): Promise<void> => {
@@ -85,6 +88,21 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
         message.success(t('toolbar.tagged'));
       },
     });
+  };
+
+  const refreshClassificationViews = async (): Promise<void> => {
+    const store = useStore.getState();
+    await Promise.all([store.loadBookmarks(), store.loadTags(), store.refreshSidebarCounts()]);
+  };
+  const classifySelected = async (): Promise<void> => {
+    const result = await window.api.classify.run(selectedIds);
+    await refreshClassificationViews();
+    message.success(t('classify.batchResult', result));
+  };
+  const decideSelectedClassification = async (action: 'accept' | 'revert'): Promise<void> => {
+    await window.api.classify[action](selectedIds);
+    await refreshClassificationViews();
+    message.success(t(action === 'accept' ? 'classify.batchAccepted' : 'classify.batchReverted'));
   };
 
   const moveItems = categories.map((c) => ({ key: `${c.id}`, label: c.name }));
@@ -136,11 +154,18 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
               { key: 'read', label: t('toolbar.markRead') },
               { key: 'reenrich', label: t('toolbar.reenrich') },
               { type: 'divider' },
+              { key: 'classify', label: t('classify.batchRun') },
+              { key: 'classify-accept', label: t('classify.batchAccept') },
+              { key: 'classify-revert', label: t('classify.batchRevert') },
+              { type: 'divider' },
               { key: 'trash', label: t('toolbar.delete'), danger: true },
             ], onClick: ({ key }) => {
               if (key === 'star') void batch(() => favoriteSelected(true), lang === 'zh' ? '已星标所选收藏' : 'Added to favorites');
               if (key === 'read') void batch(() => readSelected('read'), lang === 'zh' ? '已标记为已读' : 'Marked as read');
               if (key === 'reenrich') void batch(reenrichSelected, lang === 'zh' ? '已加入重新分析队列' : 'Queued for analysis');
+              if (key === 'classify') void batch(classifySelected, '');
+              if (key === 'classify-accept') void batch(() => decideSelectedClassification('accept'), '');
+              if (key === 'classify-revert') void batch(() => decideSelectedClassification('revert'), '');
               if (key === 'trash') void batch(trashSelected, lang === 'zh' ? '已移入回收站，可随时恢复' : 'Moved to trash');
             } }}><Button type="text" icon={<MoreOutlined />} aria-label={lang === 'zh' ? '更多批量操作' : 'More batch actions'} /></Dropdown>
           </Space>

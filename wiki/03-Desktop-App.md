@@ -10,6 +10,7 @@ apps/desktop/src/
 │   ├── index.ts          # 窗口创建 + 全部 IPC handler 注册
 │   ├── db.ts             # SQLite/FTS5 schema、迁移、CRUD、查询、统计
 │   ├── enrich.ts         # 抓取 meta / 正文、链接探活、静态存档、AI 富化
+│   ├── auto-classify.ts  # 纯本地规则分类与标签引擎
 │   ├── license.ts        # 设备 ID、许可证验签、激活/注销
 │   ├── sync.ts           # 云同步（与后端 /sync 对接）
 │   ├── bridge.ts         # 本地 HTTP 桥接服务（插件 + MCP，带令牌鉴权）
@@ -33,6 +34,7 @@ apps/desktop/src/
 | `categories` | `list / counts / create / rename / remove / move / reorder`、`seedPreset(roleId)`（按角色预设一键生成多级分类树） |
 | `tags` | `list / counts` |
 | `bookmarks` | `query / get / create / update / visit / remove / removeMany / restore / emptyTrash / trashCount / move / addTag / favoriteMany / readStateMany / reenrich / reenrichMany / importPaste` |
+| `classify` | `run / accept / revert / getRules / setRules / setEnabled`（本地自动整理） |
 | `dup` | `find / merge`（重复检测与合并） |
 | `links` | `checkAll / check`（失效链接探活） |
 | `snapshot` | `save / get / archive`（离线正文存档） |
@@ -59,6 +61,16 @@ apps/desktop/src/
 - URL 已存在：handler 捕获重复错误，用 `getBookmarkByUrl(url)`（`db.ts`，按 `url_hash` 查未删除记录）取回现有记录，返回 `{ bookmark: existing, duplicate: true }`。
 
 这样渲染层（`store.addBookmark` → `AddBookmarkModal`）能定位到现有收藏并提示「该网址已收藏」，**避免出现 `Error invoking remote method 'bookmarks:create'` 的技术报错**。`util.cleanIpcError()` 用于剥离 IPC 报错前缀，仅向用户展示真正信息。
+
+### 无 AI Key 的本地自动整理（#20）
+
+- `main/auto-classify.ts` 是无 Electron / 数据库依赖的纯分类器：域名规则按标准化主机名匹配；关键词规则与分类名称回退只检查标题、描述和 URL 路径/查询，不扫描正文摘录；类别候选优先级为域名规则、关键词规则、相似分类投票、分类名称回退。规则标签合并去重，最多五个。
+- 相似分类投票仍使用 `graph.ts` 的完整词法文档文本（标题、描述、标签、正文摘要和域名），与规则匹配文本分开。
+- `graph.ts` 的 `categoryVotes()` 复用词法 TF-IDF 索引，投票只采纳手工分类邻居并排除自动分类项；专用索引缓存 30 秒，即使库数据版本变化也复用，避免批量入库时反复拟合。
+- `local_classify_enabled` 未设置时默认开启；`local_rules` 保存用户规则 JSON。后台富化在 AI 未启用或无 Key、收藏未删除且 `local_classified_at` 为空时自动整理；站点元数据抓取失败时仍可用收藏现有文本整理。AI 已配置的富化路径不变，未配置 AI 时 `ai_state` 为 `skipped`。
+- `classify.run(ids?)` 是显式操作，不受 `local_classified_at` 限制；省略 ids 时只处理未删除且无分类的收藏。它只给空分类补分类，绝不覆盖现有分类。`accept(ids)` 清除自动标记并把自动标签转为用户标签；`revert(ids)` 只移除仍标记为自动的分类和标签，保留用户内容及 `local_classified_at`，避免后台自动重加。
+- SQLite 用 `bookmarks.auto_category`、`bookmarks.local_classified_at` 与 `bookmark_tags.source` 保存本地来源。卡片、表格与预览以“自动”标记 / 虚线标签提示来源；预览和批量菜单可一键接受或撤回。设置 →「自动整理」可启停后台整理、手动整理未分类收藏，以及维护域名、关键词、候选分类和标签规则。
+- 相关源码：`main/{auto-classify,graph,db,index}.ts`、`preload/index.ts`、`renderer/src/components/{BookmarkItemParts,BookmarkPanel,BookmarkTable,WebPreview,ListToolbar,SettingsView}.tsx`、`renderer/src/{i18n.tsx,styles.css}`。测试：`test/{auto-classify,library}.test.ts`。
 
 ### 定时自动云同步
 
@@ -104,7 +116,7 @@ apps/desktop/src/
 | `GraphView.tsx` | 独立知识图谱视图（`react-force-graph-2d` 力导向 canvas）：节点标题标签、分类/域名着色、悬浮信息卡与可点击图例；点收藏定位并返回列表，分类/标签枢纽跳转对应筛选；语义检索高亮、边类型/枢纽/语义近邻数开关及向量构建 |
 | `embedder.ts` | 本地模型嵌入器（渲染层）：运行时从 CDN 动态加载 transformers.js（ESM+WASM，不打进安装包），首次在线下载模型并浏览器缓存，之后离线；mean pooling + L2 normalize，算好向量经 `graph.storeVectors` 回传主进程 |
 | `StatsView.tsx` | 独立统计视图：访问热力图 / 高频域名 / 最常访问 |
-| `SettingsView.tsx` | 独立设置视图；左侧分组导航包含通用、授权、AI、图谱、网络、快捷键，右侧配置语言、大模型、嵌入来源、桥接端口与访问令牌、自动更新等 |
+| `SettingsView.tsx` | 独立设置视图；左侧分组导航包含通用、授权、AI、自动整理、图谱、网络、快捷键，右侧配置语言、大模型、本地分类规则、嵌入来源、桥接端口与访问令牌、自动更新等 |
 | `ViewHeader.tsx` | 图谱、统计、设置共用的返回收藏标题栏 |
 | `PasteImportModal.tsx` | 批量粘贴链接导入 |
 | `SmartFolderModal.tsx` | 智能文件夹规则编辑 |
