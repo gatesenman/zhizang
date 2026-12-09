@@ -90,7 +90,7 @@ apps/desktop/src/
 | `WebPreview.tsx` | 右侧网页实时预览（webview）+ 地址栏 + 工具条（星标/阅读模式/编辑/重新富化/外部打开）。webview 用标准桌面 Chrome UA + 持久分区 `persist:webview`（保留登录态）；监听 `did-fail-load`，失败时显示可读提示与「在浏览器打开 / 阅读模式」兜底，避免右侧空白（忽略 errorCode -3 与非主框架错误） |
 | `CommandPalette.tsx` | 命令面板（命令 + 收藏模糊搜索），由 Ctrl+K 或顶栏搜索框右侧的「Ctrl K」按钮**显式**打开；顶栏搜索框本身做内联关键词筛选（回车生效），不再在聚焦时自动弹出面板 |
 | `AIPanel.tsx` | 右侧 AI 面板，自然语言检索/问答 |
-| `GraphView.tsx` | 独立知识图谱视图（`react-force-graph-2d` 力导向 canvas）：节点按分类着色、点节点返回收藏、语义检索框高亮命中并淡化其余、边类型/枢纽/语义近邻数开关、构建/重建向量按钮 |
+| `GraphView.tsx` | 独立知识图谱视图（`react-force-graph-2d` 力导向 canvas）：节点标题标签、分类/域名着色、悬浮信息卡与可点击图例；点收藏定位并返回列表，分类/标签枢纽跳转对应筛选；语义检索高亮、边类型/枢纽/语义近邻数开关及向量构建 |
 | `embedder.ts` | 本地模型嵌入器（渲染层）：运行时从 CDN 动态加载 transformers.js（ESM+WASM，不打进安装包），首次在线下载模型并浏览器缓存，之后离线；mean pooling + L2 normalize，算好向量经 `graph.storeVectors` 回传主进程 |
 | `StatsView.tsx` | 独立统计视图：访问热力图 / 高频域名 / 最常访问 |
 | `SettingsView.tsx` | 独立设置视图；左侧分组导航包含通用、授权、AI、图谱、网络、快捷键，右侧配置语言、大模型、嵌入来源、桥接端口与访问令牌、自动更新等 |
@@ -176,11 +176,13 @@ apps/desktop/src/
 
 主进程 `graph.ts` 是图谱与检索核心（无渲染依赖）：`docText()` 拼接标题(2x)/描述/标签/正文/域名；`tokenize()` 拉丁词 + 中文 unigram/bigram；`TfIdf` 类做稀疏向量编码；`buildGraph(opts)` 装配节点（收藏 + 可选分类/标签枢纽）与边（同分类 / 共享标签 / 语义 Top-K 余弦近邻，语义建边上限 1200 节点防卡顿）。语义边优先用 `embeddings` 表的稠密向量，无则即时 TF-IDF 兜底（兜底阈值更低以适配 TF-IDF 量纲）。词法索引（全库文档 + IDF + 各文档稀疏向量）按 `dataVersion()` 缓存在主进程内存中，库无写入时连续检索与重复打开图谱直接复用，任何写入后下次使用时重建；语义近邻每对文档只算一次相似度。检索：`lexicalSearch`（TF-IDF）/ `denseSearch`（已存向量余弦 Top-K）/ `apiEmbed`（OpenAI 兼容 `/embeddings`）。三种嵌入模式：`lexical`（离线零依赖）、`local`（渲染层 transformers.js）、`api`（联网+Key），默认 `local`；lexical/已下载本地模型在本地计算，API 模式会向所配置模型服务发送相应内容，并非全部不上传。首次本地模型需要下载 CDN/WASM/模型资源。
 
+渲染层按收藏节点的分类或域名着色，默认分类模式（无分类收藏时默认域名），选择保存在 `zc-graph-color`。节点标题使用固定屏幕字号并按 Unicode 码点截断；节点悬停显示标题、域名、分组、标签或枢纽关联数。画布左下角图例只统计收藏，可点击强调分组；悬停、语义检索和图例强调依次按悬停优先。点击收藏节点调用 `revealBookmark` 定位并选中列表项；分类和标签枢纽分别打开对应分类或标签筛选。
+
 ## 相关源码
 
 - `apps/desktop/src/main/index.ts` / `db.ts` / `bridge.ts` / `updater.ts` / `enrich.ts` / `license.ts` / `sync.ts` / `import-export.ts` / `graph.ts`
 - `apps/desktop/src/preload/index.ts`
-- `apps/desktop/src/renderer/src/`（App.tsx / store.ts / util.ts / i18n.tsx / embedder.ts / main.tsx / components/*）
+- `apps/desktop/src/renderer/src/`（App.tsx / store.ts / util.ts / graph-display.ts / i18n.tsx / embedder.ts / main.tsx / components/*）
 - 测试：`apps/desktop/test/bridge.test.ts`（桥接鉴权 + Origin/Host 校验）
 
 
