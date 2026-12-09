@@ -241,6 +241,8 @@ export interface GraphNode {
   label: string;
   refId?: number; // 收藏/分类 id
   categoryId?: number | null;
+  domain?: string;
+  tags?: string[];
   favorite?: boolean;
   val?: number; // 节点大小权重
   color?: string;

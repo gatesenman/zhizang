@@ -111,7 +111,7 @@ erDiagram
 - `AiEnrichResult`：AI 富化结构化结果（description/tags/suggestedCategory）。
 - `LicensePayload` / `LicenseStatus`：许可证负载与状态。
 - `EmbeddingConfig` + `EMBEDDING_PRESETS`：嵌入配置（`mode` ∈ `lexical|local|api`、`localModel`、`apiModel`）与本地模型预置（BGE/E5/MiniLM）。
-- `GraphNode` / `GraphLink` / `GraphData` / `GraphOptions`：知识图谱节点（收藏/分类/标签）、边（category/tag/semantic）、整图与构图选项（启用哪些边、语义近邻数 K、阈值、是否含枢纽节点）。
+- `GraphNode` / `GraphLink` / `GraphData` / `GraphOptions`：知识图谱节点（收藏/分类/标签）、边（category/tag/semantic）、整图与构图选项（启用哪些边、语义近邻数 K、阈值、是否含枢纽节点）。收藏节点可带 `domain`（去除前缀 `www.` 的主机名；URL 无效时为空字符串）和 `tags`（标签名数组），供图谱分组、着色与悬浮信息展示。
 - `SemanticHit`：语义检索命中项（`{ id, score }`）。
 - `CategoryNode` / `RolePreset` + `CATEGORY_ROLE_PRESETS`：首启分类目录预设。`CategoryNode` 为 `{ name, color?, children? }` 递归树；`RolePreset` 含 `id/label/desc/icon/tree`（`icon` 为字体图标标识字符串，渲染时映射为 Ant Design Icons，不再存 emoji）；`CATEGORY_ROLE_PRESETS` 预置 6 个角色（developer/pm/designer/qa/consultant/general）的多级目录模板。`db.ts` 的 `applyCategoryTree()` 落地树、`seedRolePreset(roleId)` 按角色生成；`importCategoriesYaml()` 将 YAML 归一为 `CategoryNode[]` 后同样经 `applyCategoryTree()` 导入，保留嵌套层级。
 

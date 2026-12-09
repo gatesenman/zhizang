@@ -958,6 +958,20 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
 .zc-graph-toolbar { flex: 0 0 auto; padding: 10px 16px; border-bottom: 1px solid var(--zc-line); background: var(--zc-surface); }
 .zc-graph-canvas { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; }
 .zc-graph-empty { display: flex; height: 100%; align-items: center; justify-content: center; color: var(--zc-muted); }
+.zc-graph-card { position: absolute; z-index: 4; width: 288px; max-width: calc(100% - 24px); max-height: calc(100% - 24px); overflow: auto; box-sizing: border-box; padding: 12px; border: 1px solid var(--zc-line); border-radius: 10px; background: var(--zc-surface); box-shadow: var(--zc-shadow); color: var(--zc-ink); font-size: 12px; pointer-events: none; }
+.zc-graph-card-main { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.zc-graph-card-copy { flex: 1 1 auto; min-width: 0; }
+.zc-graph-card-title { display: -webkit-box; overflow: hidden; color: var(--zc-ink); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.zc-graph-card-domain, .zc-graph-card-group { overflow: hidden; color: var(--zc-muted); line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
+.zc-graph-card-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.zc-graph-card-tag { max-width: 100%; overflow: hidden; padding: 1px 6px; border: 1px solid var(--zc-line); border-radius: 10px; background: var(--zc-hover); color: var(--zc-ink); text-overflow: ellipsis; white-space: nowrap; }
+.zc-graph-card-hint { margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--zc-line); color: var(--zc-muted); }
+.zc-graph-legend { position: absolute; z-index: 3; bottom: 12px; left: 12px; display: flex; flex-direction: column; width: 210px; max-width: calc(100% - 24px); max-height: 42%; overflow: auto; padding: 4px; border: 1px solid var(--zc-line); border-radius: 9px; background: var(--zc-surface); box-shadow: var(--zc-shadow); font-size: 12px; }
+.zc-graph-legend-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 8px; line-height: 18px; border: 0; border-radius: 6px; background: transparent; color: var(--zc-ink); font: inherit; text-align: left; cursor: pointer; }
+.zc-graph-legend-row:hover, .zc-graph-legend-row.active { background: var(--zc-hover-strong); }
+.zc-graph-legend-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; }
+.zc-graph-legend-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zc-graph-legend-count { flex: 0 0 auto; color: var(--zc-muted); font-variant-numeric: tabular-nums; }
 .zc-stats-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 20px; }
 .zc-stats-content { width: 100%; max-width: 960px; margin: 0 auto; color: var(--zc-ink); }
 .zc-stats-loading { display: flex; min-height: 240px; align-items: center; justify-content: center; }
