@@ -37,6 +37,7 @@ import {
   deleteTag,
   tagCounts,
   queryBookmarks,
+  queryBookmarkIds,
   createBookmark,
   updateBookmark,
   saveBookmarkNotes,
@@ -253,20 +254,22 @@ function runLocalClassification(ids?: number[]): { processed: number; categorize
   const targets = listLocalClassificationTargets(ids);
   const categories = listCategories();
   const rules = [...localClassifyRules(), ...BUILTIN_RULES];
-  let processed = 0;
-  let categorized = 0;
-  let tagged = 0;
-  for (const bookmark of targets) {
-    processed++;
-    try {
-      const result = runLocalClassificationFor(bookmark, categories, rules);
-      if (result.categoryApplied) categorized++;
-      tagged += result.tagsAdded;
-    } catch (error) {
-      console.error(`Local classification failed for bookmark ${bookmark.id}:`, error);
+  return getDb().transaction(() => {
+    let processed = 0;
+    let categorized = 0;
+    let tagged = 0;
+    for (const bookmark of targets) {
+      processed++;
+      try {
+        const result = runLocalClassificationFor(bookmark, categories, rules);
+        if (result.categoryApplied) categorized++;
+        tagged += result.tagsAdded;
+      } catch (error) {
+        console.error(`Local classification failed for bookmark ${bookmark.id}:`, error);
+      }
     }
-  }
-  return { processed, categorized, tagged };
+    return { processed, categorized, tagged };
+  })();
 }
 
 function classificationIds(value: unknown): number[] {
@@ -577,6 +580,7 @@ function registerIpc(): void {
 
   // 收藏
   ipcMain.handle('bookmarks:query', (_e, q: BookmarkQuery) => queryBookmarks(q));
+  ipcMain.handle('bookmarks:queryIds', (_e, q: BookmarkQuery) => queryBookmarkIds(q));
   ipcMain.handle('bookmarks:get', (_e, id: number) => getBookmark(id));
   ipcMain.handle('bookmarks:create', (_e, input: Parameters<typeof captureBookmark>[0]) => {
     const result = captureBookmark(input);

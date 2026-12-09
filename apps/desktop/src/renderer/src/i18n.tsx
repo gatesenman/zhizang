@@ -138,6 +138,10 @@ const STRINGS: Record<Lang, Record<string, unknown>> = {
       statusArchived: '归档',
       clearFilters: '清除筛选',
     },
+    list: {
+      loadingMore: '加载中…',
+      allLoaded: '共 {n} 条，已全部加载',
+    },
     bookmark: {
       aiPending: '待处理',
       aiProcessing: 'AI分析中',
@@ -639,6 +643,10 @@ const STRINGS: Record<Lang, Record<string, unknown>> = {
       statusDead: 'Dead',
       statusArchived: 'Archived',
       clearFilters: 'Clear filters',
+    },
+    list: {
+      loadingMore: 'Loading…',
+      allLoaded: '{n} total; all loaded',
     },
     bookmark: {
       aiPending: 'Pending',

@@ -36,7 +36,6 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
     { value: 'title_desc', label: t('toolbar.sortTitleDesc') },
   ];
   const total = useStore((s) => s.total);
-  const pageCount = useStore((s) => s.bookmarks.length);
   const query = useStore((s) => s.query);
   const setQuery = useStore((s) => s.setQuery);
   const nav = useStore((s) => s.nav);
@@ -196,8 +195,8 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
           icon={<FilterOutlined />}
           onClick={() => setShowFilters((v) => !v)}
         >{lang === 'zh' ? '筛选' : 'Filter'}</Button>
-        <Button type="text" disabled={pageCount === 0} onClick={selectAll}>
-          {lang === 'zh' ? '全选当前页' : 'Select page'}
+        <Button type="text" disabled={total === 0} onClick={() => { void selectAll(); }}>
+          {lang === 'zh' ? '全选筛选结果' : 'Select all results'}
         </Button>
         <Dropdown
           menu={{
@@ -205,13 +204,13 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
               ...(!isTrash && onPaste ? [{ key: 'paste', icon: <CopyOutlined />, label: lang === 'zh' ? '批量粘贴' : 'Paste links' }] : []),
               ...(onShowPreview ? [{ key: 'preview', icon: <RightOutlined />, label: lang === 'zh' ? '展开详情' : 'Show details' }] : []),
               { key: 'filter', icon: <FilterOutlined />, label: lang === 'zh' ? '筛选' : 'Filter' },
-              { key: 'select', icon: <CheckSquareOutlined />, label: lang === 'zh' ? '全选当前页' : 'Select page', disabled: pageCount === 0 },
+              { key: 'select', icon: <CheckSquareOutlined />, label: lang === 'zh' ? '全选筛选结果' : 'Select all results', disabled: total === 0 },
             ],
             onClick: ({ key }) => {
               if (key === 'paste') onPaste?.();
               if (key === 'preview') onShowPreview?.();
               if (key === 'filter') setShowFilters((v) => !v);
-              if (key === 'select') selectAll();
+              if (key === 'select') void selectAll();
             },
           }}
         >

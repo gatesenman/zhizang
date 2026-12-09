@@ -1,4 +1,5 @@
 import React from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { Checkbox, Tooltip, Typography } from 'antd';
 import {
   StarFilled,
@@ -6,9 +7,10 @@ import {
   WarningFilled,
 } from '@ant-design/icons';
 import type { Bookmark, BookmarkSort } from '@zhicang/shared';
-import { useStore } from '../store';
+import { CHUNK, useStore } from '../store';
 import { domainOf, relativeTime } from '../util';
 import { useI18n } from '../i18n';
+import { useStableCallback } from '../useStableCallback';
 import {
   TABLE_ADDED_COL,
   TABLE_CATEGORY_COL,
@@ -22,6 +24,7 @@ import {
 import { AutoCategoryBadge, BookmarkContextMenu, Favicon, HoverActions, TagChips, useItemActions } from './BookmarkItemParts';
 
 interface BookmarkTableProps {
+  scrollRef: React.RefObject<HTMLDivElement>;
   bookmarks: Bookmark[];
   selectedId: number | null;
   selectedIds: number[];
@@ -30,6 +33,8 @@ interface BookmarkTableProps {
   onItemMouseDown: (event: React.MouseEvent) => void;
   onPreview: (bookmark: Bookmark) => void;
 }
+
+const TABLE_ROW_HEIGHT = 28;
 
 const RESIZABLE_COLUMNS = [
   { key: 'domain', labelZh: '域名', labelEn: 'Domain', spec: TABLE_DOMAIN_COL },
@@ -59,6 +64,7 @@ interface RowProps {
   onItemMouseDown: BookmarkTableProps['onItemMouseDown'];
   onPreview: BookmarkTableProps['onPreview'];
   onToggleSelect: (id: number) => void;
+  offset: number;
 }
 
 const BookmarkTableRow = React.memo(function BookmarkTableRow({
@@ -72,6 +78,7 @@ const BookmarkTableRow = React.memo(function BookmarkTableRow({
   onItemMouseDown,
   onPreview,
   onToggleSelect,
+  offset,
 }: RowProps): React.ReactElement {
   const run = useItemActions();
   const { t, lang } = useI18n();
@@ -80,6 +87,13 @@ const BookmarkTableRow = React.memo(function BookmarkTableRow({
     <BookmarkContextMenu b={b} categories={categories} isTrash={isTrash} run={run} onPreview={() => onPreview(b)}>
       <div
         className={`zc-table-row ${selected ? 'selected' : ''} ${picked ? 'picked' : ''}`}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          width: '100%',
+          transform: `translateY(${offset}px)`,
+        }}
         data-bookmark-id={b.id}
         aria-label={b.title || b.url}
         aria-selected={selected || picked}
@@ -87,7 +101,8 @@ const BookmarkTableRow = React.memo(function BookmarkTableRow({
         role="row"
         tabIndex={0}
         onDragStart={(e) => {
-          const ids = useStore.getState().selectedIds.includes(b.id) ? useStore.getState().selectedIds : [b.id];
+          const selectedIds = useStore.getState().selectedIds;
+          const ids = selectedIds.includes(b.id) ? selectedIds : [b.id];
           e.dataTransfer.setData('application/zhicang-ids', JSON.stringify(ids));
           e.dataTransfer.effectAllowed = 'move';
         }}
@@ -136,6 +151,7 @@ const BookmarkTableRow = React.memo(function BookmarkTableRow({
 });
 
 export default function BookmarkTable({
+  scrollRef,
   bookmarks,
   selectedId,
   selectedIds,
@@ -147,10 +163,27 @@ export default function BookmarkTable({
   const query = useStore((s) => s.query);
   const setQuery = useStore((s) => s.setQuery);
   const categories = useStore((s) => s.categories);
+  const total = useStore((s) => s.total);
+  const loadingMore = useStore((s) => s.loadingMore);
+  const loadMore = useStore((s) => s.loadMore);
+  const restoreToken = useStore((s) => s.restoreToken);
+  const scrollRequest = useStore((s) => s.scrollRequest);
+  const clearScrollRequest = useStore((s) => s.clearScrollRequest);
   const selectAll = useStore((s) => s.selectAll);
   const clearSelection = useStore((s) => s.clearSelection);
   const toggleSelect = useStore((s) => s.toggleSelect);
-  const { lang } = useI18n();
+  const stableItemClick = useStableCallback(onItemClick);
+  const stableItemMouseDown = useStableCallback(onItemMouseDown);
+  const stablePreview = useStableCallback(onPreview);
+  const stableToggleSelect = useStableCallback(toggleSelect);
+  const { lang, t } = useI18n();
+  const pickedSet = React.useMemo(() => new Set(selectedIds), [selectedIds]);
+  const categoryNames = React.useMemo(
+    () => new Map(categories.map((category) => [category.id, category.name])),
+    [categories],
+  );
+  const tableRef = React.useRef<HTMLDivElement>(null);
+  const [scrollMargin, setScrollMargin] = React.useState(0);
   const [widths, setWidths] = React.useState<Widths>(() => ({
     domain: readWidth(TABLE_DOMAIN_COL),
     category: readWidth(TABLE_CATEGORY_COL),
@@ -158,9 +191,110 @@ export default function BookmarkTable({
     added: readWidth(TABLE_ADDED_COL),
   }));
   const drag = React.useRef<{ key: keyof Widths; spec: PaneSpec; startX: number; startValue: number; last: number } | null>(null);
-  const pickedCount = bookmarks.reduce((n, b) => n + Number(selectedIds.includes(b.id)), 0);
-  const allPicked = bookmarks.length > 0 && pickedCount === bookmarks.length;
-  const partlyPicked = pickedCount > 0 && !allPicked;
+  const allPicked = selectedIds.length >= total && total > 0;
+  const partlyPicked = selectedIds.length > 0 && !allPicked;
+  const hasMore = bookmarks.length < total;
+  const virtualizer = useVirtualizer({
+    count: bookmarks.length,
+    getScrollElement: () => scrollRef.current,
+    getItemKey: (index) => bookmarks[index]?.id ?? index,
+    estimateSize: () => TABLE_ROW_HEIGHT,
+    initialRect: { width: 0, height: 600 },
+    overscan: 6,
+    scrollMargin,
+  });
+  const virtualRows = virtualizer.getVirtualItems();
+  const virtualizerRef = React.useRef(virtualizer);
+  virtualizerRef.current = virtualizer;
+  const scrollMarginRef = React.useRef(scrollMargin);
+  scrollMarginRef.current = scrollMargin;
+  const pendingRestoreToken = React.useRef<number | null>(null);
+  const lastRestoreToken = React.useRef<number | null>(null);
+  const scheduledRestoreToken = React.useRef<number | null>(null);
+  const lastVirtualIndex = virtualRows.at(-1)?.index ?? -1;
+
+  React.useLayoutEffect(() => {
+    const update = (): void => {
+      const table = tableRef.current;
+      const scrollElement = scrollRef.current;
+      if (!table || !scrollElement) return;
+      const headerHeight = table.querySelector<HTMLElement>('.zc-table-header-group')?.offsetHeight ?? 0;
+      const next = Math.max(
+        0,
+        table.getBoundingClientRect().top - scrollElement.getBoundingClientRect().top
+          + scrollElement.scrollTop + headerHeight,
+      );
+      setScrollMargin((current) => current === next ? current : next);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    if (tableRef.current) observer.observe(tableRef.current);
+    if (scrollRef.current) observer.observe(scrollRef.current);
+    return () => observer.disconnect();
+  }, [scrollRef, bookmarks.length]);
+
+  React.useLayoutEffect(() => {
+    if (lastRestoreToken.current !== restoreToken) {
+      lastRestoreToken.current = restoreToken;
+      pendingRestoreToken.current = restoreToken;
+      scheduledRestoreToken.current = null;
+    }
+    if (pendingRestoreToken.current !== restoreToken || scheduledRestoreToken.current === restoreToken
+      || bookmarks.length === 0) return;
+    const anchor = useStore.getState().getListScrollAnchor();
+    const anchorIndex = Math.min(anchor.anchorIndex, bookmarks.length - 1);
+    scheduledRestoreToken.current = restoreToken;
+    requestAnimationFrame(() => {
+      if (pendingRestoreToken.current !== restoreToken) return;
+      virtualizerRef.current.scrollToOffset(
+        anchorIndex * TABLE_ROW_HEIGHT + scrollMarginRef.current
+          + (anchorIndex === anchor.anchorIndex ? anchor.offset : 0),
+      );
+      requestAnimationFrame(() => {
+        if (pendingRestoreToken.current === restoreToken) pendingRestoreToken.current = null;
+      });
+    });
+  }, [restoreToken, bookmarks.length, scrollMargin]);
+
+  React.useEffect(() => {
+    const scrollElement = scrollRef.current;
+    if (!scrollElement) return;
+    const onScroll = (): void => {
+      const state = useStore.getState();
+      if (pendingRestoreToken.current !== null || state.appView !== 'library'
+        || state.view !== 'list' || state.bookmarks.length === 0) return;
+      const firstRowOffset = Math.max(0, scrollElement.scrollTop - scrollMarginRef.current);
+      const anchorIndex = Math.min(
+        Math.floor(firstRowOffset / TABLE_ROW_HEIGHT),
+        state.bookmarks.length - 1,
+      );
+      useStore.getState().rememberListScroll({
+        anchorIndex,
+        offset: Math.max(0, firstRowOffset - anchorIndex * TABLE_ROW_HEIGHT),
+      });
+    };
+    scrollElement.addEventListener('scroll', onScroll, { passive: true });
+    return () => scrollElement.removeEventListener('scroll', onScroll);
+  }, [scrollRef]);
+
+  React.useEffect(() => {
+    if (hasMore && !loadingMore && lastVirtualIndex >= bookmarks.length - 40) {
+      void loadMore();
+    }
+  }, [hasMore, loadingMore, lastVirtualIndex, bookmarks.length, loadMore]);
+
+  React.useEffect(() => {
+    if (!scrollRequest) return;
+    const index = bookmarks.findIndex((bookmark) => bookmark.id === scrollRequest.id);
+    if (index < 0) return;
+    virtualizer.scrollToIndex(index, { align: 'auto' });
+    requestAnimationFrame(() => {
+      scrollRef.current?.querySelector<HTMLElement>(`[data-bookmark-id="${scrollRequest.id}"]`)
+        ?.focus({ preventScroll: true });
+      clearScrollRequest(scrollRequest.seq);
+    });
+  }, [bookmarks, scrollRequest, virtualizer, scrollRef, clearScrollRequest]);
   const style = {
     '--zc-table-domain': `${widths.domain}px`,
     '--zc-table-category': `${widths.category}px`,
@@ -234,15 +368,16 @@ export default function BookmarkTable({
   const addedSort = query.sort === 'created_asc' ? 'ascending' : query.sort === 'created_desc' ? 'descending' : 'none';
 
   return (
-    <div className="zc-bookmark-table" role="table" aria-label={lang === 'zh' ? '收藏列表' : 'Bookmark list'} style={style}>
+    <>
+    <div ref={tableRef} className="zc-bookmark-table" role="table" aria-label={lang === 'zh' ? '收藏列表' : 'Bookmark list'} style={style}>
       <div className="zc-table-header-group" role="rowgroup">
         <div className="zc-table-header" role="row">
           <div className="zc-table-cell zc-table-check-cell" role="columnheader" aria-label={lang === 'zh' ? '选择' : 'Select'}>
             <Checkbox
-              aria-label={lang === 'zh' ? '全选当前页' : 'Select all on page'}
+              aria-label={lang === 'zh' ? '全选筛选结果' : 'Select all results'}
               checked={allPicked}
               indeterminate={partlyPicked}
-              onChange={(e) => (e.target.checked ? selectAll() : clearSelection())}
+              onChange={(e) => (e.target.checked ? void selectAll() : clearSelection())}
             />
           </div>
           <div className="zc-table-cell zc-table-title-head" role="columnheader" aria-sort={titleSort}>
@@ -274,23 +409,35 @@ export default function BookmarkTable({
           })}
         </div>
       </div>
-      <div className="zc-table-row-group" role="rowgroup">
-        {bookmarks.map((bookmark) => (
-          <BookmarkTableRow
-            key={bookmark.id}
-            bookmark={bookmark}
-            category={categories.find((c) => c.id === bookmark.categoryId)?.name ?? ''}
-            selected={selectedId === bookmark.id}
-            picked={selectedIds.includes(bookmark.id)}
-            isTrash={isTrash}
-            categories={categories}
-            onItemClick={onItemClick}
-            onItemMouseDown={onItemMouseDown}
-            onPreview={onPreview}
-            onToggleSelect={toggleSelect}
-          />
-        ))}
+      <div
+        className="zc-table-row-group"
+        role="rowgroup"
+        style={{ height: virtualizer.getTotalSize(), position: 'relative' }}
+      >
+        {virtualRows.map((virtualRow) => {
+          const bookmark = bookmarks[virtualRow.index];
+          if (!bookmark) return null;
+          return (
+            <BookmarkTableRow
+              key={virtualRow.key}
+              bookmark={bookmark}
+              category={categoryNames.get(bookmark.categoryId ?? -1) ?? ''}
+              selected={selectedId === bookmark.id}
+              picked={pickedSet.has(bookmark.id)}
+              isTrash={isTrash}
+              categories={categories}
+              onItemClick={stableItemClick}
+              onItemMouseDown={stableItemMouseDown}
+              onPreview={stablePreview}
+              onToggleSelect={stableToggleSelect}
+              offset={virtualRow.start - scrollMargin}
+            />
+          );
+        })}
       </div>
     </div>
+    {loadingMore && <div className="zc-list-footer">{t('list.loadingMore')}</div>}
+    {!hasMore && total > CHUNK && <div className="zc-list-footer">{t('list.allLoaded', { n: total })}</div>}
+    </>
   );
 }

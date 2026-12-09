@@ -30,6 +30,7 @@
   "devDependencies": {
     "@ant-design/icons": "^5.4.0",
     "@electron/rebuild": "^3.6.0",
+    "@tanstack/react-virtual": "^3",
     "@types/better-sqlite3": "^7.6.11",
     "@types/node": "^20.11.0",
     "@types/react": "^18.3.0",

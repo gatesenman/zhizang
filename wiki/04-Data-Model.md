@@ -107,7 +107,7 @@ erDiagram
 桌面端 / 后端 / 门户共用，保证契约一致。核心类型：
 
 - `Bookmark` / `Category` / `Tag`：领域实体。`Bookmark.autoCategory` 与 `Bookmark.autoTags` 反映本地待确认的分类和自动标签，不属于 `SyncPushItem`。
-- `BookmarkQuery`：统一查询条件（关键词、分类、标签、域名、状态、星标、已读、置顶、回收站、时间区间、`recentDays` 最近 N 天、`hasAi` 是否已富化、排序、分页）。`buildWhere()`（`db.ts`）将 `recentDays` 转为 `created_at >= now - N*86400000`，`hasAi` 映射为 `ai_state ='done'` / `!='done'`。
+- `BookmarkQuery`：统一查询条件（关键词、分类、标签、域名、状态、星标、已读、置顶、回收站、时间区间、`recentDays` 最近 N 天、`hasAi` 是否已富化、排序、分页及 `slim`）。`slim: true` 用于列表查询，在映射结果中省略 `contentExcerpt`；未设置时保留完整摘录。`buildWhere()`（`db.ts`）将 `recentDays` 转为 `created_at >= now - N*86400000`，`hasAi` 映射为 `ai_state ='done'` / `!='done'`。
 - `BookmarkSort`：`created_desc | created_asc | title_asc | title_desc | visited_desc | visit_count_desc | manual`；标题排序按不区分大小写的顺序比较。
 - `SmartFolder` / `SmartFolderRule`：智能文件夹规则（含 `status` / `recentDays` / `hasAi` 增量维度）。
 - `StatsOverview` / `LinkCheckResult`：统计与探活结果。
