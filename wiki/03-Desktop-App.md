@@ -199,3 +199,12 @@ apps/desktop/src/
 - 侧栏可折叠：次工具栏最左侧按钮或 Ctrl/Cmd+B，状态保存在 `zc-sider-collapsed`。
 - 窗口位置、大小与最大化状态保存在 settings 表的 `window_state`（移动 / 缩放后 400ms 防抖写入，关闭时再写一次，尺寸取还原后的 `getNormalBounds()`）。启动时 `main/window-state.ts` 的 `resolveWindowState()` 对照当前各屏幕工作区校验：标题栏不在任何屏幕内（例如副屏已拔掉）时丢弃位置交给系统摆放，尺寸收敛到最小值与所在屏幕之间。
 - 相关源码：`main/window-state.ts`、`main/index.ts`（`createWindow`）、`renderer/src/layout.ts`、`components/Splitter.tsx`、`App.tsx`、`styles.css`。测试：`test/layout.test.ts`。
+
+### 自绘标题栏与应用菜单
+
+- 主窗口在 Windows / Linux 上无边框（`frame: false`），macOS 用 `titleBarStyle: 'hiddenInset'` 保留红绿灯。渲染层的 `.zc-header` 即标题栏与拖拽区（`-webkit-app-region: drag`，其中的按钮 / 输入框逐个 `no-drag`），包含菜单按钮、Logo、搜索框、视图切换、新增、导入导出；非 macOS 末尾是 `components/WindowControls.tsx` 画的最小化 / 最大化 / 关闭。标题栏跟随应用主题。
+- 应用菜单结构定义在 `main/menu.ts`（纯数据，`buildMenu(lang, isMac)`，中英文两套标签）：文件、编辑、视图、工具、帮助。`index.ts` 的 `installMenu()` 转成原生菜单；菜单项点击后向渲染层发 `menu:command`，`App.tsx` 的 `menuActions` 表执行对应功能（帮助 → 使用文档由主进程直接打开）。无边框窗口没有菜单栏，标题栏最左的菜单按钮通过 `window:popupMenu` 弹出同一份原生菜单，快捷键始终生效。
+- 快捷键：Ctrl/Cmd+N 新增、+Shift+V 批量粘贴、+Shift+E 导出 JSON、+, 设置、+F 搜索、+K 命令面板、+1 / +2 卡片 / 列表、+B 侧栏、+Shift+D 深色、+G 图谱、+Shift+S 统计、+J 收藏助手、+Shift+Y 同步。其中 N / K / B 由渲染层处理（笔记编辑区内放行），菜单里只显示不注册。
+- 新增 IPC：`window:minimize` / `window:toggleMaximize` / `window:close` / `window:isMaximized` / `window:popupMenu(x, y)` / `window:setChrome(lang, dark)`（语言或主题变化时重建菜单、更新窗口底色，并记入 settings 的 `ui_lang` / `ui_dark` 供下次启动使用）；事件 `window:maximized`、`menu:command`。preload 暴露为 `window.api.win.*` 与 `window.api.platform`。
+- 原次工具栏里的深色、语言按钮移入「视图」菜单。
+- 相关源码：`main/menu.ts`、`main/index.ts`、`preload/index.ts`、`components/WindowControls.tsx`、`App.tsx`、`styles.css`。测试：`test/menu.test.ts`。
