@@ -15,6 +15,8 @@ build/
 .env.*
 !.env.example
 coverage/
+apps/desktop/test-results/
+apps/desktop/playwright-report/
 *.tsbuildinfo
 .turbo/
 prisma/dev.db

@@ -14,9 +14,10 @@
     "dist:linux": "electron-vite build && electron-builder --linux AppImage",
     "dist:win": "node ../../scripts/assert-windows-packaging.mjs && electron-vite build && electron-builder --win nsis portable --x64 --publish never",
     "dist:mac": "electron-vite build && electron-builder --mac zip",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "lint": "eslint src --ext .ts,.tsx --max-warnings 0",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p e2e/tsconfig.json",
+    "lint": "eslint src e2e playwright.config.ts --ext .ts,.tsx --max-warnings 0",
     "test": "node ../../scripts/run-desktop-tests.mjs",
+    "test:e2e": "playwright test",
     "bench": "node ../../scripts/run-desktop-bench.mjs"
   },
   "dependencies": {
@@ -30,6 +31,7 @@
   "devDependencies": {
     "@ant-design/icons": "^5.4.0",
     "@electron/rebuild": "^3.6.0",
+    "@playwright/test": "1.49.1",
     "@tanstack/react-virtual": "^3",
     "@types/better-sqlite3": "^7.6.11",
     "@types/node": "^20.11.0",
