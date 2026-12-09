@@ -30,3 +30,4 @@ export type {
 } from './types';
 export { LLM_PRESETS, EMBEDDING_PRESETS, CATEGORY_ROLE_PRESETS } from './types';
 export { signLicense, verifyLicense, normalizeDeviceId } from './license';
+export { extractUrl } from './quick-capture';

@@ -15,6 +15,11 @@
       "types": "./dist/types.d.ts",
       "import": "./dist/esm/types.js",
       "require": "./dist/types.js"
+    },
+    "./quick-capture": {
+      "types": "./dist/quick-capture.d.ts",
+      "import": "./dist/esm/quick-capture.js",
+      "require": "./dist/quick-capture.js"
     }
   },
   "scripts": {

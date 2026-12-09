@@ -6,7 +6,7 @@ import { Form, Select, Input, Switch, Slider, InputNumber, Button, Typography, A
 import { LLM_PRESETS, EMBEDDING_PRESETS } from '@zhicang/shared/types';
 import type { LlmConfig, EmbeddingConfig } from '@zhicang/shared/types';
 import { useI18n, translate, getLang, type Lang } from '../i18n';
-import { SHORTCUTS, formatKeys } from '../shortcuts';
+import { SHORTCUTS, acceleratorFromKeyEvent, formatAccelerator, formatKeys } from '../shortcuts';
 import type { ThemeMode } from '../theme';
 import ViewHeader from './ViewHeader';
 
@@ -35,6 +35,15 @@ export default function SettingsView(): React.ReactElement {
   const [updateUrl, setUpdateUrl] = useState('');
   const [available, setAvailable] = useState(false);
   const [checking, setChecking] = useState<boolean>(false);
+  const [captureConfig, setCaptureConfig] = useState<{
+    shortcut: string;
+    defaultShortcut: string;
+    status: { ok: boolean; accelerator: string; error?: 'conflict' | 'invalid' };
+    closeToTray: boolean;
+  } | null>(null);
+  const [shortcutDraft, setShortcutDraft] = useState('');
+  const [recordingShortcut, setRecordingShortcut] = useState(false);
+  const [savingShortcut, setSavingShortcut] = useState(false);
   const settingsTab = useStore((s) => s.settingsTab);
   const setAppView = useStore((s) => s.setAppView);
   const themeMode = useStore((s) => s.themeMode);
@@ -55,6 +64,22 @@ export default function SettingsView(): React.ReactElement {
     window.api.sync.status().then((s) => setSyncError(s.lastError));
     window.api.settings.get('update_enabled').then((v) => setUpdateEnabled(v === '1'));
     window.api.settings.get('update_url').then((v) => setUpdateUrl(v || ''));
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const off = window.api.on('capture:status', (status) => {
+      setCaptureConfig((current) => current ? { ...current, status } : current);
+    });
+    window.api.capture.getConfig().then((config) => {
+      if (!active) return;
+      setCaptureConfig(config);
+      setShortcutDraft(config.shortcut);
+    });
+    return () => {
+      active = false;
+      off();
+    };
   }, []);
 
   // 订阅主进程推送的更新状态
@@ -95,6 +120,36 @@ export default function SettingsView(): React.ReactElement {
   const updateEmb = (patch: Partial<EmbeddingConfig>): void => setEmb((c) => (c ? { ...c, ...patch } : c));
 
   const update = (patch: Partial<LlmConfig>): void => setCfg((c) => (c ? { ...c, ...patch } : c));
+
+  const setCloseToTray = async (enabled: boolean): Promise<void> => {
+    if (!captureConfig) return;
+    try {
+      const closeToTray = await window.api.capture.setCloseToTray(enabled);
+      setCaptureConfig((current) => current ? { ...current, closeToTray } : current);
+    } catch (error) {
+      message.error(cleanIpcError(error));
+    }
+  };
+
+  const saveGlobalShortcut = async (accelerator = shortcutDraft): Promise<void> => {
+    if (!captureConfig) return;
+    setShortcutDraft(accelerator);
+    setSavingShortcut(true);
+    try {
+      const status = await window.api.capture.setShortcut(accelerator);
+      setCaptureConfig((current) => current
+        ? { ...current, status, ...(status.ok ? { shortcut: status.accelerator } : {}) }
+        : current);
+      if (status.ok) {
+        setRecordingShortcut(false);
+        message.success(t('settings.shortcutSaved'));
+      }
+    } catch (error) {
+      message.error(cleanIpcError(error));
+    } finally {
+      setSavingShortcut(false);
+    }
+  };
 
   const applyPreset = (provider: string): void => {
     const p = LLM_PRESETS[provider];
@@ -169,6 +224,13 @@ export default function SettingsView(): React.ReactElement {
             { label: t('settings.themeDark'), value: 'dark' },
             { label: t('settings.themeSystem'), value: 'system' },
           ]}
+        />
+      </Form.Item>
+      <Form.Item label={t('settings.closeToTray')} extra={t('settings.closeToTrayHint')}>
+        <Switch
+          checked={captureConfig?.closeToTray ?? false}
+          disabled={!captureConfig}
+          onChange={(enabled) => void setCloseToTray(enabled)}
         />
       </Form.Item>
       <Alert type="info" showIcon message="本地收藏不依赖 AI、云服务或支付配置" style={{ marginBottom: 16 }} />
@@ -329,6 +391,62 @@ export default function SettingsView(): React.ReactElement {
 
   const tabShortcuts = (
     <div className="zc-shortcuts-settings">
+      <section className="zc-shortcut-group">
+        <Typography.Title level={5}>{t('settings.globalShortcut')}</Typography.Title>
+        <div className="zc-global-shortcut-row">
+          <Typography.Text>{t('settings.quickCapture')}</Typography.Text>
+          <Input
+            readOnly
+            value={shortcutDraft ? formatAccelerator(shortcutDraft, platform) : ''}
+            placeholder={recordingShortcut ? t('settings.shortcutListening') : t('settings.shortcutDisabled')}
+            onFocus={() => setRecordingShortcut(true)}
+            onBlur={() => setRecordingShortcut(false)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setShortcutDraft(captureConfig?.shortcut ?? '');
+                setRecordingShortcut(false);
+                event.currentTarget.blur();
+                return;
+              }
+              if (event.key === 'Backspace') {
+                event.preventDefault();
+                setShortcutDraft('');
+                setRecordingShortcut(false);
+                return;
+              }
+              if (!recordingShortcut) return;
+              const accelerator = acceleratorFromKeyEvent(event, platform);
+              if (accelerator) {
+                event.preventDefault();
+                setShortcutDraft(accelerator);
+                setRecordingShortcut(false);
+              }
+            }}
+          />
+          <Space wrap>
+            <Button type="primary" loading={savingShortcut} disabled={!captureConfig} onClick={() => void saveGlobalShortcut()}>
+              {t('common.save')}
+            </Button>
+            <Button loading={savingShortcut} disabled={!captureConfig} onClick={() => void saveGlobalShortcut(captureConfig?.defaultShortcut ?? '')}>
+              {t('settings.shortcutRestoreDefault')}
+            </Button>
+            <Button loading={savingShortcut} disabled={!captureConfig} onClick={() => void saveGlobalShortcut('')}>
+              {t('settings.shortcutDisable')}
+            </Button>
+          </Space>
+        </div>
+        {captureConfig?.status.error && (
+          <Alert
+            type="warning"
+            showIcon
+            message={t(
+              captureConfig.status.error === 'conflict' ? 'settings.shortcutConflict' : 'settings.shortcutInvalid',
+              { accel: formatAccelerator(captureConfig.status.accelerator, platform) },
+            )}
+          />
+        )}
+      </section>
       {(['global', 'list'] as const).map((group) => (
         <section className="zc-shortcut-group" key={group}>
           <Typography.Title level={5}>{t(group === 'global' ? 'settings.shortcutGroupGlobal' : 'settings.shortcutGroupList')}</Typography.Title>

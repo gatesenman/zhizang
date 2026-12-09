@@ -26,8 +26,8 @@ import { useI18n } from '../i18n';
 import { formatKeys } from '../shortcuts';
 import { promptInput } from './promptInput';
 
-const DND_MIME = 'application/zhicang-ids';
-const CAT_MIME = 'application/zhicang-cat';
+export const DND_MIME = 'application/zhicang-ids';
+export const CAT_MIME = 'application/zhicang-cat';
 
 const iconFor = (name?: string | null): React.ReactNode => {
   if (name === 'star') return <StarOutlined />;
