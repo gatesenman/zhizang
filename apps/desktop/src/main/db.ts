@@ -770,7 +770,10 @@ export function queryBookmarks(q: BookmarkQuery): { items: Bookmark[]; total: nu
       order = 'b.created_at ASC';
       break;
     case 'title_asc':
-      order = 'b.title ASC';
+      order = 'b.title COLLATE NOCASE ASC';
+      break;
+    case 'title_desc':
+      order = 'b.title COLLATE NOCASE DESC';
       break;
     case 'visited_desc':
       order = 'b.visited_at DESC';

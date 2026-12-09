@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LIST_PANE, SIDER_PANE, clampPane, loadPane, savePane } from '../src/renderer/src/layout';
+import {
+  LIST_PANE, SIDER_PANE, TABLE_ADDED_COL, TABLE_CATEGORY_COL, TABLE_DOMAIN_COL, TABLE_TAGS_COL,
+  clampPane, loadPane, savePane,
+} from '../src/renderer/src/layout';
 import { DEFAULT_WINDOW, MIN_WINDOW, parseWindowState, resolveWindowState } from '../src/main/window-state';
 
 function memoryStore(): Pick<Storage, 'getItem' | 'setItem'> & { data: Map<string, string> } {
@@ -24,6 +27,16 @@ test('栏宽：保存后重新读取保持一致', () => {
   savePane(SIDER_PANE, 9999, store);
   assert.equal(loadPane(LIST_PANE, store), 560);
   assert.equal(loadPane(SIDER_PANE, store), SIDER_PANE.max);
+});
+
+test('表格列宽：按列规格回退并收敛到上下限', () => {
+  for (const spec of [TABLE_DOMAIN_COL, TABLE_CATEGORY_COL, TABLE_TAGS_COL, TABLE_ADDED_COL]) {
+    assert.equal(clampPane(spec, null), spec.fallback);
+    assert.equal(clampPane(spec, 'invalid'), spec.fallback);
+    assert.equal(loadPane(spec, memoryStore()), spec.fallback);
+    assert.equal(clampPane(spec, spec.min - 1), spec.min);
+    assert.equal(clampPane(spec, spec.max + 1), spec.max);
+  }
 });
 
 const primary = { x: 0, y: 0, width: 1920, height: 1040 };

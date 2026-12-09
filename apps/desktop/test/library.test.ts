@@ -41,6 +41,15 @@ test('真实 SQLite：新增 → 去重 → 中文/笔记/标签检索 → 编�
   assert.throws(() => createBookmark({ url: 'javascript:alert(1)' }), /HTTP/);
 });
 
+test('标题排序：使用不区分大小写的升序和降序', () => {
+  const alpha = createBookmark({ url: 'https://sort.example.test/a', title: 'Alpha' });
+  const bravo = createBookmark({ url: 'https://sort.example.test/b', title: 'bravo' });
+  const charlie = createBookmark({ url: 'https://sort.example.test/c', title: 'CHARLIE' });
+  const ids = [alpha.id, bravo.id, charlie.id];
+  assert.deepEqual(queryBookmarks({ ids, sort: 'title_asc' }).items.map((b) => b.id), ids);
+  assert.deepEqual(queryBookmarks({ ids, sort: 'title_desc' }).items.map((b) => b.id), [...ids].reverse());
+});
+
 test('分类：未分类含 NULL，父目录包含子孙，禁止循环移动', () => {
   const uncategorized = listCategories().find((x) => x.isSystem)!;
   assert.ok(queryBookmarks({ categoryId: uncategorized.id }).total >= 1);

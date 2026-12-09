@@ -31,6 +31,7 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
     { value: 'visited_desc', label: t('toolbar.sortVisitedDesc') },
     { value: 'visit_count_desc', label: t('toolbar.sortVisitCountDesc') },
     { value: 'title_asc', label: t('toolbar.sortTitleAsc') },
+    { value: 'title_desc', label: t('toolbar.sortTitleDesc') },
   ];
   const total = useStore((s) => s.total);
   const pageCount = useStore((s) => s.bookmarks.length);
@@ -173,6 +174,24 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
         <Button type="text" disabled={pageCount === 0} onClick={selectAll}>
           {lang === 'zh' ? '全选当前页' : 'Select page'}
         </Button>
+        <Dropdown
+          menu={{
+            items: [
+              ...(!isTrash && onPaste ? [{ key: 'paste', icon: <CopyOutlined />, label: lang === 'zh' ? '批量粘贴' : 'Paste links' }] : []),
+              ...(onShowPreview ? [{ key: 'preview', icon: <RightOutlined />, label: lang === 'zh' ? '展开详情' : 'Show details' }] : []),
+              { key: 'filter', icon: <FilterOutlined />, label: lang === 'zh' ? '筛选' : 'Filter' },
+              { key: 'select', icon: <CheckSquareOutlined />, label: lang === 'zh' ? '全选当前页' : 'Select page', disabled: pageCount === 0 },
+            ],
+            onClick: ({ key }) => {
+              if (key === 'paste') onPaste?.();
+              if (key === 'preview') onShowPreview?.();
+              if (key === 'filter') setShowFilters((v) => !v);
+              if (key === 'select') selectAll();
+            },
+          }}
+        >
+          <Button className="zc-toolbar-more" type="text" icon={<MoreOutlined />} aria-label={lang === 'zh' ? '更多操作' : 'More actions'} />
+        </Dropdown>
         </div>
       </div>
       )}
