@@ -13,7 +13,7 @@ import {
 import { importBookmarksHtml, importCsv, exportJson } from '../src/main/import-export';
 import { lexicalSearch, buildGraph } from '../src/main/graph';
 import { readTextCapped } from '../src/main/enrich';
-import { batchForPush, runSync, getLastSyncAt } from '../src/main/sync';
+import { batchForPush, runSync, runSyncForIpc, toSyncRunResponse, getLastSyncAt, getSyncState, onSyncStateChange } from '../src/main/sync';
 import * as license from '../src/main/license';
 
 const folder = mkdtempSync(join(tmpdir(), 'zhicang-opt-'));
@@ -144,4 +144,81 @@ test('同步：按条数/字节分批推送，分页拉取，推送游标不跳�
   const [a, b] = await Promise.all([runSync(transport), runSync(transport)]);
   assert.equal(a, b);
   assert.ok(calls - before <= 8);
+});
+
+test('同步：进行中复用同一 Promise，并在开始和完成时通知状态', async (t) => {
+  t.mock.method(license, 'getLicenseToken', () => 'token');
+  t.mock.method(license, 'getLicenseStatus', () => ({ activated: true }));
+  setSetting('sync_last_error', '');
+  let release!: (response: Response) => void;
+  const gate = new Promise<Response>((resolve) => { release = resolve; });
+  const transport = (async () => gate) as typeof fetch;
+  const states: { running: boolean; lastError: string }[] = [];
+  const unsubscribe = onSyncStateChange(() => {
+    const state = getSyncState();
+    states.push({ running: state.running, lastError: state.lastError });
+  });
+
+  try {
+    const first = runSync(transport);
+    const second = runSync(transport);
+    assert.strictEqual(second, first);
+    assert.equal(getSyncState().running, true);
+    assert.deepEqual(states.map((state) => state.running), [true]);
+
+    release(new Response(JSON.stringify({
+      items: [],
+      serverTime: 200_000,
+      hasMore: false,
+      nextSince: 200_000,
+    }), { status: 200 }));
+    await first;
+    assert.equal(getSyncState().running, false);
+    assert.deepEqual(states.map((state) => state.running), [true, false]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('同步：未激活时保留许可错误并通知状态', async (t) => {
+  t.mock.method(license, 'getLicenseToken', () => null);
+  t.mock.method(license, 'getLicenseStatus', () => ({ activated: false, reason: '未激活' }));
+  setSetting('sync_last_error', '');
+  const states: { running: boolean; lastError: string }[] = [];
+  const unsubscribe = onSyncStateChange(() => {
+    const state = getSyncState();
+    states.push({ running: state.running, lastError: state.lastError });
+  });
+
+  try {
+    await assert.rejects(runSync(async () => {
+      throw new Error('transport should not run');
+    }), /未激活或许可证失效/);
+    assert.equal(getSetting('sync_last_error'), '未激活或许可证失效，无法同步');
+    assert.deepEqual(states, [
+      { running: true, lastError: '未激活或许可证失效，无法同步' },
+      { running: false, lastError: '未激活或许可证失效，无法同步' },
+    ]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('同步 IPC：将 main 进程拒绝转换为携带真实原因的结果', async (t) => {
+  t.mock.method(license, 'getLicenseToken', () => null);
+  t.mock.method(license, 'getLicenseStatus', () => ({ activated: false, reason: '未激活' }));
+  setSetting('sync_last_error', '');
+
+  assert.deepEqual(await runSyncForIpc(), {
+    ok: false,
+    error: '未激活或许可证失效，无法同步',
+  });
+  assert.equal(getSetting('sync_last_error'), '未激活或许可证失效，无法同步');
+});
+
+test('同步 IPC：空结果回退到持久化的许可失败原因', () => {
+  assert.deepEqual(toSyncRunResponse(null, '未激活或许可证失效，无法同步'), {
+    ok: false,
+    error: '未激活或许可证失效，无法同步',
+  });
 });

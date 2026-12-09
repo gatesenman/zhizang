@@ -37,6 +37,44 @@ test('查询错误退出 loading 并可重试，不伪装为空列表成功', as
   await useStore.getState().loadBookmarks();
   assert.equal(useStore.getState().error, null);
 });
+test('同步失败结果向调用方抛出主进程原因并清除 loading 状态', async () => {
+  const reason = '未激活或许可证失效，无法同步';
+  window.api = {
+    sync: {
+      run: async () => ({ ok: false, error: reason }),
+    },
+  } as any;
+  useStore.setState({ syncing: false });
+
+  await assert.rejects(useStore.getState().runSync(), { message: reason });
+  assert.equal(useStore.getState().syncing, false);
+});
+test('同步 IPC 返回 null 时从持久化状态恢复错误原因', async () => {
+  const reason = '未激活或许可证失效，无法同步';
+  window.api = {
+    sync: {
+      run: async () => null,
+      status: async () => ({ lastError: reason }),
+    },
+  } as any;
+  useStore.setState({ syncing: false });
+
+  await assert.rejects(useStore.getState().runSync(), { message: reason });
+  assert.equal(useStore.getState().syncing, false);
+});
+test('同步 IPC 返回不完整成功结果时不会当作成功或读取未定义字段', async () => {
+  const reason = '未激活或许可证失效，无法同步';
+  window.api = {
+    sync: {
+      run: async () => ({ ok: true }),
+      status: async () => ({ lastError: reason }),
+    },
+  } as any;
+  useStore.setState({ syncing: false });
+
+  await assert.rejects(useStore.getState().runSync(), { message: reason });
+  assert.equal(useStore.getState().syncing, false);
+});
 test('撤销成功后刷新收藏与侧栏、清除选择，并关闭当前撤销提示', async () => {
   let expectedId: number | undefined;
   let queryCount = 0;

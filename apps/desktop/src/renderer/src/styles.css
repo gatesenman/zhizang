@@ -734,8 +734,31 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC"
 .zc-list-item.selected { border-color: var(--zc-accent); background: var(--zc-accent-soft); }
 .zc-empty { color: var(--zc-faint); gap: 20px; background: var(--zc-surface); }
 .zc-empty > .anticon { background: var(--zc-canvas); border: 1px solid var(--zc-line); padding: 25px; border-radius: 20px; color: #9992c2; }
-.zc-statusbar { min-height: 28px; flex: 0 0 28px; display: flex; align-items: center; gap: 22px; border-top: 1px solid var(--zc-line); padding: 0 16px; background: var(--zc-surface); color: var(--zc-muted); font-size: 11px; }
+.zc-statusbar { min-height: 28px; flex: 0 0 28px; display: flex; align-items: center; gap: 12px; overflow: hidden; border-top: 1px solid var(--zc-line); padding: 0 16px; background: var(--zc-surface); color: var(--zc-muted); font-size: 11px; }
+.zc-statusbar-left { display: flex; min-width: 0; flex: 1 1 auto; align-items: center; gap: 14px; overflow: hidden; }
+.zc-statusbar-group { display: inline-flex; min-width: 0; align-items: center; gap: 2px; white-space: nowrap; }
+.zc-statusbar-segment { display: inline-flex; min-width: 0; max-width: 300px; align-items: center; gap: 5px; overflow: hidden; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.zc-statusbar-segment:hover { color: var(--zc-accent); }
+.zc-statusbar-segment.is-error { color: #cf1322; }
+.zc-statusbar-segment.is-warning { color: #d48806; }
+.zc-statusbar-action.ant-btn { height: 20px; padding: 0 3px; font-size: 11px; line-height: 20px; }
+.zc-statusbar-hints { flex: 0 0 auto; margin-left: auto; white-space: nowrap; }
+.zc-statusbar-hint-secondary { margin-left: 18px; }
 .zc-status-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #34a885; margin-right: 7px; vertical-align: middle; }
+.zc-activity-drawer .ant-drawer-body { padding: 16px; }
+.zc-activity-summary { border-bottom: 1px solid var(--zc-line); }
+.zc-activity-summary-row { padding: 0 0 12px; margin-bottom: 12px; border-bottom: 1px solid var(--zc-line); }
+.zc-activity-summary-row:last-child { padding-bottom: 14px; margin-bottom: 0; border-bottom: 0; }
+.zc-activity-summary-heading { display: flex; align-items: center; justify-content: space-between; color: var(--zc-ink); }
+.zc-activity-summary-detail { margin-top: 4px; color: var(--zc-muted); font-size: 12px; overflow-wrap: anywhere; }
+.zc-activity-list-heading { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 8px; color: var(--zc-ink); }
+.zc-activity-list { display: flex; flex-direction: column; }
+.zc-activity-entry { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 0; border-bottom: 1px solid var(--zc-line); }
+.zc-activity-entry-heading { display: flex; width: 100%; align-items: center; justify-content: space-between; color: var(--zc-muted); font-size: 11px; }
+.zc-activity-entry-kind { display: inline-flex; align-items: center; gap: 5px; }
+.zc-activity-entry-time { flex: 0 0 auto; }
+.zc-activity-error { color: #cf1322; }
+.zc-activity-bookmark.ant-btn { max-width: 100%; height: auto; padding: 0; white-space: normal; text-align: left; }
 .zc-assistant-notice { padding: 11px 16px; background: var(--zc-canvas); border-bottom: 1px solid var(--zc-line); font-size: 12px; color: var(--zc-muted); }
 .zc-startup { height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--zc-ink); }
 .zc-startup h2 { font-size: 18px; }
@@ -863,6 +886,8 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
   .zc-library-workspace .zc-list-panel { padding: 14px 12px 0; }
   .zc-commandbar { overflow-x: auto; justify-content: flex-start; }
   .zc-statusbar { gap: 8px; }
+  .zc-statusbar-left { gap: 8px; }
+  .zc-statusbar-segment { max-width: 180px; }
   .zc-statusbar > span:last-child { display: none; }
 }
 
