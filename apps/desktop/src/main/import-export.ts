@@ -18,23 +18,33 @@ export function importBookmarksHtml(html: string): { imported: number; skipped: 
   let imported = 0;
   let skipped = 0;
 
-  // 用每个 <A> 最近的上层 <H3> 作为分类名
-  $('a').each((_, el) => {
-    const url = $(el).attr('href');
-    if (!url || !/^https?:/i.test(url)) {
-      skipped++;
-      return;
-    }
-    const title = $(el).text().trim() || url;
-    const folder = $(el).closest('dl').prevAll('h3').first().text().trim();
-    const categoryId = folder ? ensureCategoryByName(folder) : null;
-    try {
-      createBookmark({ url, title, categoryId });
-      imported++;
-    } catch {
-      skipped++;
-    }
-  });
+  // 用每个 <A> 最近的上层 <H3> 作为分类名。同一 <DL> 下的链接共享目录，按 <DL> 节点缓存解析结果。
+  const folderOfList = new Map<unknown, number | null>();
+  // 整批放进一个事务：上万条书签只提交一次，而不是每条收藏多次落盘。
+  getDb().transaction(() => {
+    $('a').each((_, el) => {
+      const url = $(el).attr('href');
+      if (!url || !/^https?:/i.test(url)) {
+        skipped++;
+        return;
+      }
+      const title = $(el).text().trim() || url;
+      const list = $(el).closest('dl');
+      const listNode = list.get(0);
+      let categoryId = folderOfList.get(listNode);
+      if (categoryId === undefined) {
+        const folder = list.prevAll('h3').first().text().trim();
+        categoryId = folder ? ensureCategoryByName(folder) : null;
+        folderOfList.set(listNode, categoryId);
+      }
+      try {
+        createBookmark({ url, title, categoryId });
+        imported++;
+      } catch {
+        skipped++;
+      }
+    });
+  })();
   return { imported, skipped };
 }
 
@@ -171,6 +181,8 @@ export function importCsv(text: string): { imported: number; skipped: number } {
   // 无表头（如部分 Pocket 导出）则按列位置兜底
   const hasHeader = urlIdx >= 0;
   const start = hasHeader ? 1 : 0;
+  const folderIds = new Map<string, number>();
+  getDb().transaction(() => {
   for (let i = start; i < rows.length; i++) {
     const row = rows[i];
     const url = (hasHeader ? row[urlIdx] : row[0])?.trim();
@@ -184,7 +196,11 @@ export function importCsv(text: string): { imported: number; skipped: number } {
         ? row[tagsIdx].split(/[|,]/).map((t) => t.trim()).filter(Boolean)
         : [];
     const folder = hasHeader && folderIdx >= 0 ? row[folderIdx]?.trim() : '';
-    const categoryId = folder ? ensureCategoryByName(folder) : null;
+    let categoryId: number | null = null;
+    if (folder) {
+      categoryId = folderIds.get(folder) ?? ensureCategoryByName(folder);
+      folderIds.set(folder, categoryId);
+    }
     try {
       createBookmark({ url, title, categoryId, tags });
       imported++;
@@ -192,6 +208,7 @@ export function importCsv(text: string): { imported: number; skipped: number } {
       skipped++;
     }
   }
+  })();
   return { imported, skipped };
 }
 
