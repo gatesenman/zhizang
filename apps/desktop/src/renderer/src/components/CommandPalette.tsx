@@ -49,6 +49,7 @@ export default function CommandPalette({
   const setView = useStore((s) => s.setView);
   const setAppView = useStore((s) => s.setAppView);
   const toggleDark = useStore((s) => s.toggleDark);
+  const setThemeMode = useStore((s) => s.setThemeMode);
   const runSync = useStore((s) => s.runSync);
   const setQuery = useStore((s) => s.setQuery);
   const bookmarks = useStore((s) => s.bookmarks);
@@ -73,12 +74,13 @@ export default function CommandPalette({
       { key: 'card', icon: <AppstoreOutlined />, label: t('cmd.toCard'), run: () => setView('card') },
       { key: 'list', icon: <AppstoreOutlined />, label: t('cmd.toList'), run: () => setView('list') },
       { key: 'dark', icon: <BulbOutlined />, label: t('cmd.toggleTheme'), run: toggleDark },
+      { key: 'theme-system', icon: <BulbOutlined />, label: t('cmd.themeSystem'), run: () => setThemeMode('system') },
       { key: 'sync', icon: <SyncOutlined />, label: t('cmd.syncNow'), run: () => void runSync() },
       { key: 'graph', icon: <DeploymentUnitOutlined />, label: t('cmd.openGraph'), run: onGraph },
       { key: 'stats', icon: <BarChartOutlined />, label: t('cmd.openStats'), run: onStats },
       { key: 'settings', icon: <SettingOutlined />, label: t('cmd.openSettings'), run: onSettings },
     ],
-    [onAdd, onSettings, onStats, onGraph, setNav, setView, toggleDark, runSync, t],
+    [onAdd, onSettings, onStats, onGraph, setNav, setView, toggleDark, setThemeMode, runSync, t],
   );
 
   const isSearch = q.trim().length > 0;
@@ -134,12 +136,12 @@ export default function CommandPalette({
       styles={{ body: { padding: 0 } }}
       destroyOnClose
     >
-      <div style={{ padding: '12px 16px', borderBottom: '1px solid rgba(0,0,0,0.06)' }}>
+      <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--zc-line)' }}>
         <Input
           ref={inputRef}
           className="zc-cmd-input"
           variant="borderless"
-          prefix={<SearchOutlined style={{ color: '#999' }} />}
+          prefix={<SearchOutlined style={{ color: 'var(--zc-muted)' }} />}
           placeholder={t('cmd.placeholder')}
           value={q}
           onChange={(e) => {
@@ -162,7 +164,7 @@ export default function CommandPalette({
       </div>
       <div style={{ maxHeight: 380, overflowY: 'auto', padding: '6px 0' }}>
         {rows.length === 0 && (
-          <div style={{ padding: 16, color: '#999' }}>{t('cmd.searchFor', { q })}</div>
+          <div style={{ padding: 16, color: 'var(--zc-muted)' }}>{t('cmd.searchFor', { q })}</div>
         )}
         {rows.map((row, i) => (
           <div
@@ -173,9 +175,9 @@ export default function CommandPalette({
           >
             {row.type === 'action' ? (
               <>
-                <span style={{ color: '#4f46e5' }}>{row.cmd.icon}</span>
+                <span style={{ color: 'var(--zc-accent)' }}>{row.cmd.icon}</span>
                 <span style={{ flex: 1 }}>{row.cmd.label}</span>
-                {row.cmd.hint && <kbd style={{ fontSize: 11, color: '#999' }}>{row.cmd.hint}</kbd>}
+                {row.cmd.hint && <kbd style={{ fontSize: 11, color: 'var(--zc-muted)' }}>{row.cmd.hint}</kbd>}
               </>
             ) : (
               <>

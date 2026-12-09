@@ -9,6 +9,8 @@ import type {
   SmartFolderRule,
 } from '@zhicang/shared';
 
+type ThemeMode = 'light' | 'dark' | 'system';
+
 const api = {
   categories: {
     list: () => ipcRenderer.invoke('categories:list'),
@@ -143,7 +145,8 @@ const api = {
     close: (): Promise<void> => ipcRenderer.invoke('window:close'),
     isMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:isMaximized'),
     popupMenu: (x: number, y: number): Promise<void> => ipcRenderer.invoke('window:popupMenu', x, y),
-    setChrome: (lang: 'zh' | 'en', dark: boolean): Promise<void> => ipcRenderer.invoke('window:setChrome', lang, dark),
+    setChrome: (lang: 'zh' | 'en', dark: boolean, mode: ThemeMode): Promise<void> =>
+      ipcRenderer.invoke('window:setChrome', lang, dark, mode),
   },
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
   on: (channel: string, cb: (payload: any) => void) => {

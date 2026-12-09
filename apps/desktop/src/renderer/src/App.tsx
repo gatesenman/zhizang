@@ -69,6 +69,8 @@ export default function App(): React.ReactElement {
   const appView = useStore((s) => s.appView);
   const settingsTab = useStore((s) => s.settingsTab);
   const setAppView = useStore((s) => s.setAppView);
+  const themeMode = useStore((s) => s.themeMode);
+  const setSystemDark = useStore((s) => s.setSystemDark);
   const setQuery = useStore((s) => s.setQuery);
   const toggleDark = useStore((s) => s.toggleDark);
   const dark = useStore((s) => s.dark);
@@ -360,7 +362,20 @@ export default function App(): React.ReactElement {
   // 菜单命令在挂载时只订阅一次，处理函数每次渲染更新，保证读到最新状态。
   const menuHandler = useRef<(cmd: string) => void>(() => undefined);
   useEffect(() => window.api.on('menu:command', (cmd: string) => menuHandler.current(cmd)), []);
-  useEffect(() => { void window.api.win.setChrome(lang, dark); }, [lang, dark]);
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!media) return undefined;
+    const onChange = (event: MediaQueryListEvent): void => setSystemDark(event.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, [setSystemDark]);
+  useEffect(() => {
+    let active = true;
+    void window.api.win.setChrome(lang, dark, themeMode).then(() => {
+      if (active) setSystemDark(window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false);
+    });
+    return () => { active = false; };
+  }, [lang, dark, themeMode, setSystemDark]);
 
   const entered = license.activated || trial;
   useEffect(() => {
@@ -523,8 +538,8 @@ export default function App(): React.ReactElement {
                 style={{
                   cursor: 'pointer',
                   fontSize: 11,
-                  color: '#9aa0aa',
-                  border: '1px solid rgba(0,0,0,0.12)',
+                  color: 'var(--zc-muted)',
+                  border: '1px solid var(--zc-line)',
                   borderRadius: 5,
                   padding: '0 5px',
                   lineHeight: '16px',
@@ -663,8 +678,8 @@ export default function App(): React.ReactElement {
       {!license.activated && trial && !trialBannerHidden && (
         <div
           style={{
-            background: dark ? 'rgba(212,136,6,0.16)' : '#fffbe6',
-            borderBottom: dark ? '1px solid rgba(212,136,6,0.4)' : '1px solid #ffe58f',
+            background: 'var(--zc-warning-bg)',
+            borderBottom: '1px solid var(--zc-warning-line)',
             padding: '4px 16px',
             fontSize: 12,
             display: 'flex',
