@@ -34,6 +34,21 @@ bash scripts/run-desktop.sh --rebuild
 
 > 桌面端启动后在 `127.0.0.1:38121` 开启**本地桥接服务**，供浏览器插件与 MCP 通信（仅监听本机）。
 
+### 桌面端 UI 冒烟测试
+
+Playwright 通过 Electron `_electron` 驱动真实桌面端；测试只访问本机 HTTP fixture，并为每次运行创建临时用户数据目录。先构建 `out/`，无需下载 Playwright 浏览器：
+
+```bash
+pnpm --filter @zhicang/shared build
+pnpm --filter @zhicang/desktop build
+pnpm --filter @zhicang/desktop test:e2e
+
+# 无头 Linux 使用 Xvfb：
+xvfb-run -a pnpm --filter @zhicang/desktop test:e2e
+```
+
+失败时 `apps/desktop/test-results/` 保留截图与 trace；CI 会上传这些产物及 HTML 报告。
+
 ## 一键部署（后端 + 门户 + 数据库）
 
 ```bash
