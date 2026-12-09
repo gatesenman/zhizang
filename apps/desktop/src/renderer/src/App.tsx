@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { InputRef } from 'antd';
 import { Input, Button, Segmented, Space, Dropdown, Badge, Tooltip, Tag, Spin, App as AntApp } from 'antd';
 import {
@@ -52,11 +52,7 @@ const OnboardingModal = lazy(() => import('./components/OnboardingModal'));
 
 function focusBookmark(id: number): void {
   void useStore.getState().select(id).then(() => {
-    requestAnimationFrame(() => {
-      const element = document.querySelector<HTMLElement>(`[data-bookmark-id="${id}"]`);
-      element?.scrollIntoView({ block: 'nearest' });
-      element?.focus({ preventScroll: true });
-    });
+    useStore.getState().requestScrollToBookmark(id);
   });
 }
 
@@ -109,21 +105,29 @@ export default function App(): React.ReactElement {
   const [trialBannerHidden, setTrialBannerHidden] = useState(false);
   const selectedId = useStore((s) => s.selectedId);
   const bookmarks = useStore((s) => s.bookmarks);
-  const listScrollPosition = useRef(0);
+  const selectedIds = useStore((s) => s.selectedIds);
+  const pickedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const pickedSetRef = useRef(pickedSet);
+  pickedSetRef.current = pickedSet;
+  const listScrollRef = useRef<HTMLDivElement>(null);
+  const restoreToken = useStore((s) => s.restoreToken);
+  const listLoading = useStore((s) => s.loading);
   const previousAppView = useRef<AppView>(appView);
+  const restoredToken = useRef<number | null>(null);
   const externalDragDepth = useRef(0);
   const [externalLinkDragging, setExternalLinkDragging] = useState(false);
   useLayoutEffect(() => {
-    if (previousAppView.current !== 'library' && appView === 'library') {
-      const listScroll = document.querySelector<HTMLElement>('.zc-list-scroll');
-      if (listScroll) listScroll.scrollTop = listScrollPosition.current;
-      const selectedId = useStore.getState().selectedId;
-      if (selectedId != null) {
-        document.querySelector<HTMLElement>(`[data-bookmark-id="${selectedId}"]`)?.focus({ preventScroll: true });
+    const returnedToLibrary = previousAppView.current !== 'library' && appView === 'library';
+    if (appView === 'library' && !listLoading
+      && (returnedToLibrary || restoredToken.current !== restoreToken)) {
+      const currentSelectedId = useStore.getState().selectedId;
+      if (currentSelectedId != null) {
+        document.querySelector<HTMLElement>(`[data-bookmark-id="${currentSelectedId}"]`)?.focus({ preventScroll: true });
       }
+      restoredToken.current = restoreToken;
     }
     previousAppView.current = appView;
-  }, [appView]);
+  }, [appView, restoreToken, listLoading, bookmarks.length]);
   const [collapsedPreviewId, setCollapsedPreviewId] = useState<number | null>(null);
   const collapsedPreviewRef = useRef<number | null>(collapsedPreviewId);
   collapsedPreviewRef.current = collapsedPreviewId;
@@ -192,7 +196,10 @@ export default function App(): React.ReactElement {
     const offChanged = window.api.on('bookmarks:changed', scheduleRefresh);
     const offCapture = window.api.on('capture:reveal', (id) => {
       void useStore.getState().revealBookmark(id)
-        .then(() => useStore.getState().setAppView('library'))
+        .then(() => {
+          useStore.getState().setAppView('library');
+          useStore.getState().requestScrollToBookmark(id);
+        })
         .catch((error) => message.error(String((error as Error)?.message ?? error)));
     });
     return () => {
@@ -332,9 +339,41 @@ export default function App(): React.ReactElement {
         if (!orderedIds.length) return;
         const index = currentId == null ? -1 : orderedIds.indexOf(currentId);
         const direction = action === 'prev' || action === 'extendPrev' ? -1 : 1;
+        const extend = action === 'extendPrev' || action === 'extendNext';
+        if (direction > 0 && currentId != null && index === orderedIds.length - 1
+          && state.bookmarks.length < state.total) {
+          void (async () => {
+            await state.loadMore();
+            const latest = useStore.getState();
+            const latestIds = latest.bookmarks.map((bookmark) => bookmark.id);
+            const latestIndex = latestIds.indexOf(currentId);
+            if (latestIndex < 0) return;
+            const targetId = latestIds[latestIndex + 1];
+            if (targetId == null) return;
+            if (extend) {
+              const selection = applyClickSelection(
+                latestIds,
+                latest.selectedIds,
+                latest.selectionAnchor,
+                targetId,
+                { shift: true, toggle: true },
+              );
+              latest.setSelected(selection.selected);
+              latest.setSelectionAnchor(selection.anchor);
+            } else if (latest.selectionAnchor == null) {
+              latest.setSelectionAnchor(targetId);
+            }
+            if (collapsedPreviewRef.current === currentId) {
+              collapsedPreviewRef.current = targetId;
+              setCollapsedPreviewId(targetId);
+            }
+            focusBookmark(targetId);
+          })();
+          return;
+        }
         const targetIndex = index < 0 ? 0 : Math.max(0, Math.min(orderedIds.length - 1, index + direction));
         const targetId = orderedIds[targetIndex];
-        if (action === 'extendPrev' || action === 'extendNext') {
+        if (extend) {
           const selection = applyClickSelection(orderedIds, state.selectedIds, state.selectionAnchor, targetId, { shift: true, toggle: true });
           state.setSelected(selection.selected);
           state.setSelectionAnchor(selection.anchor);
@@ -398,7 +437,7 @@ export default function App(): React.ReactElement {
       } else if (action === 'star') {
         e.preventDefault();
         if (state.selectedIds.length) {
-          const selected = state.bookmarks.filter((bookmark) => state.selectedIds.includes(bookmark.id));
+          const selected = state.bookmarks.filter((bookmark) => pickedSetRef.current.has(bookmark.id));
           const favorite = !selected.every((bookmark) => bookmark.favorite);
           void window.api.bookmarks.favoriteMany(state.selectedIds, favorite).then(() => state.loadBookmarks());
         } else if (current) {
@@ -411,7 +450,7 @@ export default function App(): React.ReactElement {
         }
       } else if (action === 'selectAll') {
         e.preventDefault();
-        state.setSelected(orderedIds);
+        void state.selectAll();
       } else if (action === 'escape') {
         if (state.selectedIds.length) {
           e.preventDefault();
@@ -792,14 +831,14 @@ export default function App(): React.ReactElement {
           <section className="zc-list-panel" aria-label={lang === 'zh' ? '收藏列表' : 'Bookmarks'}>
             <ListToolbar onPaste={() => setPasteOpen(true)} onShowPreview={previewAvailable && !previewVisible ? () => setCollapsedPreviewId(null) : undefined} />
             <div
+              ref={listScrollRef}
               className="zc-list-scroll"
-              onScroll={(e) => {
-                if (useStore.getState().appView === 'library') {
-                  listScrollPosition.current = e.currentTarget.scrollTop;
-                }
-              }}
             >
-              <BookmarkPanel onAdd={() => setAddOpen(true)} onOpenPreview={() => setCollapsedPreviewId(null)} />
+              <BookmarkPanel
+                scrollRef={listScrollRef}
+                onAdd={() => setAddOpen(true)}
+                onOpenPreview={() => setCollapsedPreviewId(null)}
+              />
             </div>
           </section>
           {previewVisible && (

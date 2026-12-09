@@ -798,6 +798,7 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
 .zc-filter-summary { margin: 8px 0 0; gap: 4px; }
 .zc-filter-summary .ant-tag { margin: 0; line-height: 24px; border-radius: 5px; }
 .zc-library-workspace .zc-list-scroll { padding: 0 2px 16px; overflow: auto; }
+.zc-list-footer { display: flex; min-height: 32px; align-items: center; justify-content: center; color: var(--zc-muted); font-size: 12px; }
 .zc-library-empty { max-width: 520px; margin: 0 auto 24px; padding: 30px 24px; text-align: center; border: 1px solid var(--zc-line); border-radius: 12px; background: var(--zc-surface); box-shadow: 0 3px 16px #17233d03; }
 .zc-empty-symbol { display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; background: var(--zc-accent-soft); color: var(--zc-accent); border-radius: 13px; font-size: 23px; margin-bottom: 14px; }
 .zc-library-empty h2 { margin: 0 0 8px; font-size: 16px; line-height: 24px; font-weight: 600; color: var(--zc-ink); }
@@ -902,6 +903,7 @@ body.zc-dark { --zc-accent: #b1a6ff; --zc-accent-soft: #302a49; --zc-muted: #aeb
 .zc-wincontrols button:focus-visible { outline: 2px solid var(--zc-accent); outline-offset: -2px; }
 
 .zc-bookmark-table { min-width: 0; color: var(--zc-ink); }
+.zc-table-header-group { position: sticky; top: 0; z-index: 3; }
 .zc-table-header, .zc-table-row {
   display: grid;
   grid-template-columns: 28px minmax(160px, 1fr) var(--zc-table-domain) var(--zc-table-category) var(--zc-table-tags) var(--zc-table-added);

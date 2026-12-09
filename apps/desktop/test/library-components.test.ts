@@ -27,7 +27,7 @@ test('内容头只有一个标题，计数合并，无条件不显示重复扩�
   assert.match(html, /zc-library-count/);
   assert.doesNotMatch(html, /在全部收藏中搜索|搜索全部收藏|新增收藏/);
   assert.doesNotMatch(html, /zc-filter-summary/);
-  assert.match(html, /disabled=""[^>]*><span>全选当前页/);
+  assert.match(html, /disabled=""[^>]*><span>全选筛选结果/);
 });
 test('批量模式保留范围标题和条件，只替换操作行且取消有可访问名称', () => {
   state = { ...initial, nav: { type: 'favorite' }, total: 2, selectedIds: [1, 2], query: { tags: ['设计'] } };
