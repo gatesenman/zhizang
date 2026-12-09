@@ -46,7 +46,7 @@ pnpm test        # pnpm -r --if-present test（各包 node --test）
 - **ESLint**：根 `.eslintrc.cjs`（ESLint 8.57 经典配置，`root:true`）+ `@typescript-eslint` v7 + `eslint-plugin-react` / `react-hooks`。根 `lint` 用 `--max-warnings 0`，任何警告即失败。
   - 关键正确性规则置为 `error`：`@typescript-eslint/no-unused-vars`（`^_` 豁免）、`prefer-const`、`no-var`、`eqeqeq`（`smart`，允许 `== null`）、`no-throw-literal`。
   - 良性提示：`@typescript-eslint` 报「TypeScript 5.9.3 未被官方支持」属警告，**不影响退出码**。
-- **测试**：使用 Node 内置 `node --test` + `ts-node/register`（无 vitest/jest），经跨平台运行器 `scripts/run-tests.mjs` 调度。当前 42 个用例：`packages/shared` 5、`apps/backend` 8、`apps/desktop` 29；另有真实 HTTP 后端/桌面授权同步 E2E。
+- **测试**：使用 Node 内置 `node --test` + `ts-node/register`（无 vitest/jest），经跨平台运行器 `scripts/run-tests.mjs` 调度。当前常规单元测试 181 个：`packages/shared` 5、`apps/backend` 8、`apps/desktop` 168；另有真实 HTTP 后端 E2E 与独立的 Playwright 桌面 E2E。
   - 桌面端测试需 `apps/desktop/tsconfig.test.json`（CommonJS + esModuleInterop）供 ts-node 加载。
   - **跨平台**：`scripts/run-tests.mjs` 用 Node 自行发现 `<dir>/*.test.ts` 再交给 `node --test`，规避 `test/*.test.ts` glob 在 Windows/cmd 下不展开的问题；可选 `--project tsconfig.test.json` 跨平台替代内联 `TS_NODE_PROJECT` 环境变量（桌面端用）。
 
@@ -62,6 +62,21 @@ pnpm --filter @zhicang/{backend,portal,desktop,extension} build  # desktop 仅�
 ```
 
 > 与下方「CI 发布」分工：`ci.yml` 负责每次提交的质量门禁；`release.yml` 负责打 tag 后的三端打包/签名/发布。
+
+### 桌面端真实 Electron 冒烟（Playwright）
+
+`apps/desktop/e2e/smoke.spec.ts` 使用 `@playwright/test` 的 `_electron` 驱动构建后的 `out/main/index.js`，在单次应用启动中覆盖首次运行向导、新增与搜索、分类拖拽、预览、HTML 导入 / JSON 导出和主题切换。测试通过本机 HTTP fixture 提供网页元数据，并使用临时用户数据目录和主进程原生对话框替身，不访问外网。
+
+```bash
+pnpm --filter @zhicang/shared build
+pnpm --filter @zhicang/desktop build
+pnpm --filter @zhicang/desktop test:e2e
+
+# Linux headless / CI：
+xvfb-run -a pnpm --filter @zhicang/desktop test:e2e
+```
+
+桌面包固定 `@playwright/test` 为 `1.49.1`；测试使用已安装的 Electron，不运行 `playwright install`。CI 中独立 `desktop-e2e` job 在 `ubuntu-latest` 安装 Xvfb，单步超时 5 分钟；失败时上传 `apps/desktop/test-results/` 与 `apps/desktop/playwright-report/`。
 
 ## 依赖打包策略（重要）
 
@@ -86,6 +101,8 @@ pnpm --filter @zhicang/{backend,portal,desktop,extension} build  # desktop 仅�
 | `Cannot find module 'jws'` | `@zhicang/shared`→jsonwebtoken 依赖链未进 asar | 内联打包 `@zhicang/shared` |
 | `Cannot find module 'bindings'` | better-sqlite3 原生子依赖未进 asar | `.npmrc` 改 hoisted 后重装 |
 | `pnpm install --frozen-lockfile` 退出 1（postinstall 阶段） | `electron-builder install-app-deps` 在 pnpm 扁平 node_modules 下推断不出 Electron 版本 | `apps/desktop/package.json` 加 `build.electronVersion: "31.7.7"` |
+| Linux headless 无法启动 Electron GUI 冒烟测试 | CI runner 没有显示服务，Electron sandbox 也需要禁用 | 用 `xvfb-run -a` 启动测试；fixture 在 Linux 传 `--no-sandbox` 和 `ELECTRON_DISABLE_SANDBOX=1` |
+| Playwright 失败报告生成后 `pnpm lint` 检查大量第三方脚本 | 根 ESLint 会把 HTML 报告中的 trace 资源当源码扫描 | `.eslintrc.cjs` 忽略 `apps/desktop/test-results/` 与 `apps/desktop/playwright-report/` |
 | 知识图谱本地模型加载被 CSP 拦截 | 默认 CSP 不允许 CDN 脚本 / WASM eval | `renderer/index.html` 的 `script-src` 增加 `'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net`，transformers.js 与模型按需在线加载、之后浏览器缓存离线可用 |
 | 新增收藏富化报 `fetch failed`、favicon 抓不到（dev 正常、打包 / 代理环境失败） | `enrich.ts` 用 Node `undici` fetch，不复用系统代理与 OS 证书库 | 全部对外请求改用 Electron `net.fetch`（Chromium 网络栈）；favicon 渲染层再加逐级回退。详见 [wiki/05](./05-AI-Enrichment.md) |
 | 新增重复 URL 报 `Error invoking remote method 'bookmarks:create'` | 重复时 `createBookmark` 抛异常，IPC 拒绝并把原始错误透传到渲染层 | handler 捕获后返回 `{ bookmark, duplicate:true }`，前端友好提示并定位现有收藏。详见 [wiki/03](./03-Desktop-App.md) |
@@ -116,6 +133,7 @@ pnpm build:extension   # → apps/extension/dist/zhicang-chrome.zip, zhicang-fir
 - 根 `.npmrc`
 - 根 `.eslintrc.cjs`、根 `package.json`（`lint`/`typecheck`/`test` 脚本）
 - `apps/desktop/tsconfig.test.json`（桌面端测试 ts-node 配置）
+- `apps/desktop/playwright.config.ts`、`apps/desktop/e2e/`（真实 Electron 冒烟测试）
 - `.github/workflows/ci.yml`（每次提交质量门禁）
 - `.github/workflows/release.yml`（打 tag 三端发布）
 - `scripts/run-tests.mjs`（跨平台测试运行器）
