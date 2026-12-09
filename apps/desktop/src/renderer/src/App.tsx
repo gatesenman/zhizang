@@ -1,6 +1,8 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { Input, Button, Segmented, Space, Dropdown, Badge, Tooltip, Tag, App as AntApp } from 'antd';
 import {
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   PlusOutlined,
   SettingOutlined,
   AppstoreOutlined,
@@ -29,6 +31,8 @@ import LicenseGate from './components/LicenseGate';
 import { useStore } from './store';
 import { libraryPreviewState } from './library-presentation';
 import { useI18n } from './i18n';
+import Splitter from './components/Splitter';
+import { LIST_PANE, SIDER_PANE, SIDER_COLLAPSED_KEY, loadPane, savePane } from './layout';
 
 // 弹窗/面板按需懒加载：仅在打开时才加载对应代码块，缩小启动主包、加快冷启动。
 // 其中 GraphModal 依赖较重的 react-force-graph-2d（含 d3），收益最明显。
@@ -97,6 +101,13 @@ export default function App(): React.ReactElement {
     return () => window.removeEventListener('resize', focusReadingSheet);
   }, [previewVisible, selectedId]);
   const [keyword, setKeyword] = useState('');
+  const [siderW, setSiderW] = useState(() => loadPane(SIDER_PANE, localStorage));
+  const [listW, setListW] = useState(() => loadPane(LIST_PANE, localStorage));
+  const [siderCollapsed, setSiderCollapsed] = useState(() => localStorage.getItem(SIDER_COLLAPSED_KEY) === '1');
+  const toggleSider = (): void => setSiderCollapsed((v) => {
+    localStorage.setItem(SIDER_COLLAPSED_KEY, v ? '0' : '1');
+    return !v;
+  });
   const queryKeyword = useStore((s) => s.query.keyword);
   useEffect(() => { setKeyword(queryKeyword ?? ''); }, [queryKeyword]);
   const [linkProgress, setLinkProgress] = useState<{ checked: number; total: number } | null>(null);
@@ -140,6 +151,9 @@ export default function App(): React.ReactElement {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         setAddOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        toggleSider();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -326,6 +340,9 @@ export default function App(): React.ReactElement {
         </Space>
       </div>
       <div className="zc-commandbar">
+        <Tooltip title={`${lang === 'zh' ? (siderCollapsed ? '显示侧栏' : '隐藏侧栏') : (siderCollapsed ? 'Show sidebar' : 'Hide sidebar')} (Ctrl+B)`}>
+          <Button type="text" aria-label={lang === 'zh' ? '切换侧栏' : 'Toggle sidebar'} aria-pressed={!siderCollapsed} icon={siderCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />} onClick={toggleSider} />
+        </Tooltip>
         <span className="zc-workspace-label">{lang === 'zh' ? '工作空间 / 本地知识库' : 'Workspace / Local library'}</span>
         <Space size={6}>
           <Dropdown
@@ -397,8 +414,11 @@ export default function App(): React.ReactElement {
         </div>
       )}
 
-      <div className="zc-body">
-        <Sidebar />
+      <div className="zc-body" style={{ '--zc-sider-w': `${siderW}px`, '--zc-list-w': `${listW}px` } as React.CSSProperties}>
+        {!siderCollapsed && <Sidebar />}
+        {!siderCollapsed && (
+          <Splitter spec={SIDER_PANE} value={siderW} label={lang === 'zh' ? '调整侧栏宽度' : 'Resize sidebar'} onChange={setSiderW} onCommit={(v) => savePane(SIDER_PANE, v, localStorage)} />
+        )}
         <main className={`zc-library-workspace ${previewVisible ? 'has-preview' : ''}`} aria-label={lang === 'zh' ? '收藏工作区' : 'Bookmark workspace'}>
           <section className="zc-list-panel" aria-label={lang === 'zh' ? '收藏列表' : 'Bookmarks'}>
             <ListToolbar onPaste={() => setPasteOpen(true)} onShowPreview={previewAvailable && !previewVisible ? () => setCollapsedPreviewId(null) : undefined} />
@@ -406,6 +426,9 @@ export default function App(): React.ReactElement {
               <BookmarkPanel onAdd={() => setAddOpen(true)} onOpenPreview={() => setCollapsedPreviewId(null)} />
             </div>
           </section>
+          {previewVisible && (
+            <Splitter spec={LIST_PANE} value={listW} label={lang === 'zh' ? '调整列表宽度' : 'Resize list'} onChange={setListW} onCommit={(v) => savePane(LIST_PANE, v, localStorage)} />
+          )}
           <aside className="zc-preview" hidden={!previewVisible} aria-label={lang === 'zh' ? '收藏详情' : 'Bookmark details'}>
             <WebPreview onClose={closePreview} />
           </aside>

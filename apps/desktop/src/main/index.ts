@@ -4,7 +4,8 @@ import { saveFullBackup, restoreFullBackup } from './backup';
 import { validateLlmConfig, normalizeApiBase } from './service-url';
 import { netFetch } from './net-fetch';
 import { askBookmarks } from './assistant';
-import { app, BrowserWindow, ipcMain, shell, dialog } from 'electron';
+import { app, BrowserWindow, ipcMain, shell, dialog, screen } from 'electron';
+import { MIN_WINDOW, parseWindowState, resolveWindowState } from './window-state';
 import { join } from 'path';
 import { readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { randomBytes } from 'crypto';
@@ -640,12 +641,20 @@ function registerIpc(): void {
   ipcMain.handle('update:status', () => getUpdateStatus());
 }
 
+const WINDOW_STATE_KEY = 'window_state';
+
 function createWindow(): void {
+  const state = resolveWindowState(
+    parseWindowState(getSetting(WINDOW_STATE_KEY)),
+    screen.getAllDisplays().map((d) => d.workArea),
+  );
   mainWindow = new BrowserWindow({
-    width: 1320,
-    height: 860,
-    minWidth: 960,
-    minHeight: 640,
+    x: state.x,
+    y: state.y,
+    width: state.width,
+    height: state.height,
+    minWidth: MIN_WINDOW.width,
+    minHeight: MIN_WINDOW.height,
     title: '智藏 ZhiCang',
     autoHideMenuBar: true,
     backgroundColor: '#f5f6f8',
@@ -670,6 +679,28 @@ function createWindow(): void {
   } else {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'));
   }
+
+  if (state.maximized) mainWindow.maximize();
+  const win = mainWindow;
+  let saveTimer: NodeJS.Timeout | null = null;
+  const saveState = (): void => {
+    if (win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
+    // 最大化时保留还原后的尺寸，下次取消最大化仍回到原来的大小。
+    const b = win.getNormalBounds();
+    setSetting(WINDOW_STATE_KEY, JSON.stringify({ ...b, maximized: win.isMaximized() }));
+  };
+  const scheduleSave = (): void => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveState, 400);
+  };
+  win.on('resize', scheduleSave);
+  win.on('move', scheduleSave);
+  win.on('maximize', scheduleSave);
+  win.on('unmaximize', scheduleSave);
+  win.on('close', () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveState();
+  });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
