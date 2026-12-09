@@ -4,7 +4,7 @@ import { saveFullBackup, restoreFullBackup } from './backup';
 import { validateLlmConfig, normalizeApiBase } from './service-url';
 import { netFetch } from './net-fetch';
 import { askBookmarks } from './assistant';
-import { app, BrowserWindow, ipcMain, shell, dialog, screen, Menu, nativeTheme, clipboard, globalShortcut, Notification, Tray, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, ipcMain, shell, dialog, screen, Menu, nativeTheme, clipboard, globalShortcut, Notification, Tray, net, powerMonitor, type MenuItemConstructorOptions } from 'electron';
 import { buildMenu, type MenuLang, type MenuNode } from './menu';
 import { buildTrayMenu } from './tray';
 import {
@@ -70,6 +70,14 @@ import {
   getBookmark,
   getBookmarkByUrl,
   nextPendingBookmarks,
+  recordFetchFailure,
+  recordFetchSuccess,
+  recordLinkCheck,
+  dueFetchRetries,
+  waitingForNetwork,
+  attentionCount,
+  resetFetchRetry,
+  replaceBookmarkUrl,
   countByAiState,
   getSetting,
   setSetting,
@@ -102,7 +110,18 @@ import {
   docText,
   categoryVotes,
 } from './graph';
-import { fetchSiteMeta, aiEnrich, aiChat, checkLink, fetchReadable, fetchArchive, TaskQueue } from './enrich';
+import {
+  fetchSiteMeta,
+  aiEnrich,
+  aiChat,
+  checkLink,
+  fetchReadable,
+  fetchArchive,
+  findArchiveSnapshot,
+  HttpStatusError,
+  TaskQueue,
+} from './enrich';
+import { classifyFetchError, httpFetchError } from './fetch-status';
 import { startBridge, stopBridge, extractUrls } from './bridge';
 import {
   importBookmarksHtml,
@@ -307,16 +326,35 @@ function classificationIds(value: unknown): number[] {
   return [...new Set(value.filter((id): id is number => Number.isSafeInteger(id)))];
 }
 
-// 富化单条收藏：抓取站点信息 +（可选）AI 生成描述/标签/分类
+// 富化单条收藏：网络抓取失败与 AI 富化失败分别记录，避免自动重试产生重复错误提示。
 async function enrichBookmark(id: number): Promise<void> {
   const bm = getBookmark(id);
   if (!bm || bm.deletedAt) return;
   updateBookmark(id, { aiState: 'processing' });
   emitAiStatus();
   try {
-    const meta = await fetchSiteMeta(bm.url);
+    let meta: Awaited<ReturnType<typeof fetchSiteMeta>>;
+    try {
+      meta = await fetchSiteMeta(bm.url);
+    } catch (error) {
+      if (getBookmark(id)?.deletedAt) return;
+      const failure = error instanceof HttpStatusError
+        ? httpFetchError(error.status)
+        : classifyFetchError(error, net.isOnline());
+      recordFetchFailure(id, {
+        ...failure,
+        httpStatus: error instanceof HttpStatusError ? error.status : undefined,
+        countAttempt: failure.code !== 'offline',
+      });
+      const cfg = getLlmConfig();
+      const aiConfigured = cfg.enabled && !!cfg.apiKey;
+      if (getBookmark(id)) updateBookmark(id, { aiState: aiConfigured ? 'failed' : 'skipped' });
+      if (!aiConfigured) maybeAutoClassifyBookmark(id);
+      return;
+    }
     const current = getBookmark(id);
     if (!current || current.deletedAt) return;
+    recordFetchSuccess(id, { finalUrl: meta.finalUrl, httpStatus: meta.status });
     const patch = metadataPatch(current, meta);
     updateBookmark(id, patch);
 
@@ -324,26 +362,25 @@ async function enrichBookmark(id: number): Promise<void> {
     if (cfg.enabled && cfg.apiKey) {
       const cats = listCategories().map((c) => c.name);
       const beforeAi = getBookmark(id)!;
-      const ai = await aiEnrich(beforeAi, meta, cfg, cats);
-      const latest = getBookmark(id);
-      if (!latest || latest.deletedAt) return;
-      const categoryId = ai.suggestedCategory ? ensureCategoryByName(ai.suggestedCategory) : bm.categoryId;
-      updateBookmark(id, {
-        ...(mayReplaceDescription(bm, beforeAi, latest, meta) ? { description: ai.description || latest.description } : {}),
-        tags: [...new Set([...latest.tags, ...ai.tags])],
-        categoryId: latest.categoryId ?? categoryId,
-        aiState: 'done',
-      });
+      try {
+        const ai = await aiEnrich(beforeAi, meta, cfg, cats);
+        const latest = getBookmark(id);
+        if (!latest || latest.deletedAt) return;
+        const categoryId = ai.suggestedCategory ? ensureCategoryByName(ai.suggestedCategory) : bm.categoryId;
+        updateBookmark(id, {
+          ...(mayReplaceDescription(bm, beforeAi, latest, meta) ? { description: ai.description || latest.description } : {}),
+          tags: [...new Set([...latest.tags, ...ai.tags])],
+          categoryId: latest.categoryId ?? categoryId,
+          aiState: 'done',
+        });
+      } catch (error: any) {
+        if (getBookmark(id)) updateBookmark(id, { aiState: 'failed' });
+        broadcast('toast', { type: 'error', message: `富化失败：${error?.message ?? error}` });
+      }
     } else {
       updateBookmark(id, { aiState: 'skipped' });
       maybeAutoClassifyBookmark(id);
     }
-  } catch (err: any) {
-    const cfg = getLlmConfig();
-    const aiConfigured = cfg.enabled && !!cfg.apiKey;
-    if (getBookmark(id)) updateBookmark(id, { aiState: aiConfigured ? 'failed' : 'skipped' });
-    if (!aiConfigured) maybeAutoClassifyBookmark(id);
-    broadcast('toast', { type: 'error', message: `富化失败：${err?.message ?? err}` });
   } finally {
     const updated = getBookmark(id);
     if (updated) broadcast('bookmark:updated', updated);
@@ -364,6 +401,70 @@ function resumePending(): void {
   for (const b of pending) enqueue(b.id);
 }
 
+let fetchRetryTimer: ReturnType<typeof setInterval> | null = null;
+let networkPollTimer: ReturnType<typeof setInterval> | null = null;
+let lastKnownOnline = true;
+
+function enqueueNetworkRetries(): void {
+  if (!net.isOnline()) return;
+  for (const id of waitingForNetwork(200)) enqueue(id);
+  enqueueDueFetchRetries();
+}
+
+function enqueueDueFetchRetries(): void {
+  if (!net.isOnline()) return;
+  for (const id of dueFetchRetries(Date.now(), 50)) enqueue(id);
+}
+
+function onPowerResume(): void {
+  lastKnownOnline = net.isOnline();
+  enqueueNetworkRetries();
+}
+
+function startFetchRetryScheduler(): void {
+  if (fetchRetryTimer) return;
+  lastKnownOnline = net.isOnline();
+  fetchRetryTimer = setInterval(() => {
+    if (net.isOnline()) {
+      for (const id of dueFetchRetries(Date.now(), 50)) enqueue(id);
+    }
+  }, 60_000);
+  networkPollTimer = setInterval(() => {
+    const online = net.isOnline();
+    if (online && !lastKnownOnline) enqueueNetworkRetries();
+    else if (online) enqueueDueFetchRetries();
+    lastKnownOnline = online;
+  }, 15_000);
+  fetchRetryTimer.unref?.();
+  networkPollTimer.unref?.();
+  powerMonitor.on('resume', onPowerResume);
+  enqueueNetworkRetries();
+}
+
+function stopFetchRetryScheduler(): void {
+  if (fetchRetryTimer) clearInterval(fetchRetryTimer);
+  if (networkPollTimer) clearInterval(networkPollTimer);
+  fetchRetryTimer = null;
+  networkPollTimer = null;
+  powerMonitor.removeListener('resume', onPowerResume);
+}
+
+async function refreshDeadLinkStatus(ids: number[]): Promise<void> {
+  const targets = ids
+    .map((id) => getBookmark(id))
+    .filter((bookmark): bookmark is Bookmark => !!bookmark && bookmark.status === 'dead' && !bookmark.deletedAt);
+  let cursor = 0;
+  const worker = async (): Promise<void> => {
+    while (cursor < targets.length) {
+      const bookmark = targets[cursor++];
+      const result = await checkLink(bookmark.url);
+      const updated = recordLinkCheck(bookmark.id, { httpStatus: result.status, finalUrl: result.finalUrl });
+      if (updated) broadcast('bookmark:updated', updated);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, targets.length) }, () => worker()));
+}
+
 // 批量探活：并发受限，逐条更新并广播进度
 async function checkAllLinks(): Promise<{ checked: number; dead: number }> {
   const items = listLinkTargets();
@@ -375,10 +476,10 @@ async function checkAllLinks(): Promise<{ checked: number; dead: number }> {
   const worker = async (): Promise<void> => {
     while (cursor < items.length) {
       const b = items[cursor++];
-      const code = await checkLink(b.url);
-      const status = code == null || code >= 400 ? 'dead' : 'active';
+      const result = await checkLink(b.url);
+      const status = result.status == null || result.status >= 400 ? 'dead' : 'active';
       if (status === 'dead') dead++;
-      updateBookmark(b.id, { httpStatus: code, lastCheckAt: Date.now(), status });
+      const updated = recordLinkCheck(b.id, { httpStatus: result.status, finalUrl: result.finalUrl });
       checked++;
       // 进度事件节流：大库探活时不必每条都推一次，结束时必发最后一条。
       const now = Date.now();
@@ -386,7 +487,6 @@ async function checkAllLinks(): Promise<{ checked: number; dead: number }> {
         lastProgressAt = now;
         broadcast('links:progress', { checked, total: items.length, dead });
       }
-      const updated = getBookmark(b.id);
       if (updated) broadcast('bookmark:updated', updated);
     }
   };
@@ -636,6 +736,80 @@ function registerIpc(): void {
   ipcMain.handle('bookmarks:restore', (_e, ids: number[]) => restoreBookmarks(ids));
   ipcMain.handle('bookmarks:emptyTrash', () => emptyTrash());
   ipcMain.handle('bookmarks:trashCount', () => trashCount());
+  ipcMain.handle('bookmarks:attentionCount', () => attentionCount());
+  ipcMain.handle('bookmarks:retryFetch', (_e, ids: number[]) => {
+    const retryIds = resetFetchRetry(classificationIds(ids));
+    for (const id of retryIds) {
+      const updated = getBookmark(id);
+      if (updated) broadcast('bookmark:updated', updated);
+      enqueue(id);
+    }
+    void refreshDeadLinkStatus(retryIds).catch((error) => console.error('Link retry check failed:', error));
+    if (retryIds.length) broadcast('bookmarks:changed', { reason: 'fetch-retry' });
+    return { queued: retryIds.length };
+  });
+  ipcMain.handle('bookmarks:useArchive', async (_e, ids: number[]) => {
+    const uniqueIds = classificationIds(ids);
+    const missing = new Set<number>();
+    const failed = new Map<number, string>();
+    let replaced = 0;
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < uniqueIds.length) {
+        const id = uniqueIds[cursor++];
+        const bookmark = getBookmark(id);
+        if (!bookmark || bookmark.deletedAt) {
+          missing.add(id);
+          continue;
+        }
+        const archiveUrl = await findArchiveSnapshot(bookmark.url);
+        if (!archiveUrl) {
+          missing.add(id);
+          continue;
+        }
+        try {
+          const updated = replaceBookmarkUrl(id, archiveUrl);
+          replaced++;
+          broadcast('bookmark:updated', updated);
+        } catch (error) {
+          failed.set(id, String((error as Error)?.message ?? error));
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, uniqueIds.length) }, () => worker()));
+    if (replaced) broadcast('bookmarks:changed', { reason: 'archive-replaced' });
+    return {
+      replaced,
+      missing: uniqueIds.filter((id) => missing.has(id)),
+      failed: uniqueIds.flatMap((id) => failed.has(id) ? [{ id, error: failed.get(id)! }] : []),
+    };
+  });
+  ipcMain.handle('bookmarks:useFinalUrl', (_e, ids: number[]) => {
+    const uniqueIds = classificationIds(ids);
+    const missing = new Set<number>();
+    const failed = new Map<number, string>();
+    let replaced = 0;
+    for (const id of uniqueIds) {
+      const bookmark = getBookmark(id);
+      if (!bookmark || bookmark.deletedAt || !bookmark.finalUrl) {
+        missing.add(id);
+        continue;
+      }
+      try {
+        const updated = replaceBookmarkUrl(id, bookmark.finalUrl);
+        replaced++;
+        broadcast('bookmark:updated', updated);
+      } catch (error) {
+        failed.set(id, String((error as Error)?.message ?? error));
+      }
+    }
+    if (replaced) broadcast('bookmarks:changed', { reason: 'redirect-replaced' });
+    return {
+      replaced,
+      missing: uniqueIds.filter((id) => missing.has(id)),
+      failed: uniqueIds.flatMap((id) => failed.has(id) ? [{ id, error: failed.get(id)! }] : []),
+    };
+  });
   ipcMain.handle('bookmarks:move', (_e, ids: number[], categoryId: number | null) =>
     runUndoable(ids, 'move', ['category'], (uniqueIds) => moveBookmarks(uniqueIds, categoryId)),
   );
@@ -711,10 +885,17 @@ function registerIpc(): void {
   ipcMain.handle('links:check', async (_e, id: number) => {
     const b = getBookmark(id);
     if (!b) return null;
-    const code = await checkLink(b.url);
-    const status = code == null || code >= 400 ? 'dead' : 'active';
-    updateBookmark(id, { httpStatus: code, lastCheckAt: Date.now(), status });
-    return { id, url: b.url, httpStatus: code, status };
+    const result = await checkLink(b.url);
+    const updated = recordLinkCheck(id, { httpStatus: result.status, finalUrl: result.finalUrl });
+    if (updated) broadcast('bookmark:updated', updated);
+    return {
+      id,
+      url: b.url,
+      httpStatus: result.status,
+      finalUrl: updated?.finalUrl ?? null,
+      status: updated?.status ?? 'dead',
+      ...(result.error == null ? {} : { error: String((result.error as Error)?.message ?? result.error) }),
+    };
   });
 
   // 离线快照
@@ -1166,6 +1347,7 @@ if (primaryInstance) app.whenReady().then(() => {
   }
   startBridgeServer();
   queue.setConcurrency(getLlmConfig().concurrency || 3);
+  startFetchRetryScheduler();
   setTimeout(resumePending, 1500);
   // 延迟启动自动同步：避开冷启动高峰，未激活/未开启时内部静默跳过。
   setTimeout(initAutoSync, 4000);
@@ -1189,6 +1371,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   quitting = true;
+  stopFetchRetryScheduler();
   stopBridge();
 });
 app.on('will-quit', () => globalShortcut.unregisterAll());

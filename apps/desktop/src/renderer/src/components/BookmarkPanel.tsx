@@ -2,14 +2,13 @@ import { filterChips } from '../workflow';
 import { libraryEmptyState } from '../library-presentation';
 import React from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Typography, Tooltip, Checkbox, Skeleton, Alert, Button } from 'antd';
+import { Typography, Checkbox, Skeleton, Alert, Button } from 'antd';
 import {
   DeleteOutlined,
   StarFilled,
   StarOutlined,
   PushpinFilled,
   FolderOpenOutlined,
-  WarningFilled,
   PlusOutlined,
   ArrowRightOutlined,
 } from '@ant-design/icons';
@@ -22,6 +21,7 @@ import { useStableCallback } from '../useStableCallback';
 import { gridColumns, gridRowCount, indexToRow, rowSlice } from '../virtual-list';
 import BookmarkTable from './BookmarkTable';
 import CardCover from './CardCover';
+import { LinkStatusBadge } from './LinkStatusBadge';
 import { AutoCategoryBadge, BookmarkContextMenu, Favicon, HoverActions, TagChips, useItemActions } from './BookmarkItemParts';
 
 interface BookmarkPanelProps {
@@ -58,7 +58,7 @@ const BookmarkGridCard = React.memo(function BookmarkGridCard({
   onToggleSelect,
 }: BookmarkGridCardProps): React.ReactElement {
   const run = useItemActions();
-  const { t, lang } = useI18n();
+  const { lang } = useI18n();
   return (
     <BookmarkContextMenu
       b={b}
@@ -100,11 +100,7 @@ const BookmarkGridCard = React.memo(function BookmarkGridCard({
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Favicon b={b} size={14} />
             <span className="zc-domain-chip">{domainOf(b.url)}</span>
-            {b.status === 'dead' && (
-              <Tooltip title={t('bookmark.linkDead', { status: b.httpStatus ?? '' })}>
-                <WarningFilled style={{ color: '#ff4d4f', fontSize: 12 }} />
-              </Tooltip>
-            )}
+            <LinkStatusBadge bookmark={b} />
             {b.readState === 'unread' && <span className="zc-unread-dot" />}
           </div>
           <Typography.Text strong title={b.title || b.url} className="zc-truncate" style={{ display: 'block', marginTop: 6 }}>

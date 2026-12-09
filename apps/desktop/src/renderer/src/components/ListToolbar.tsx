@@ -13,6 +13,8 @@ import {
   RightOutlined,
   MoreOutlined,
   TagsOutlined,
+  ReloadOutlined,
+  LinkOutlined,
 } from '@ant-design/icons';
 import type { BookmarkSort } from '@zhicang/shared';
 import { useStore } from '../store';
@@ -53,10 +55,11 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
   const reenrichSelected = useStore((s) => s.reenrichSelected);
 
   const smartFolders = useStore((s) => s.smartFolders);
-  const titles = lang === 'zh' ? { inbox: '待整理收件箱', all: '全部收藏', favorite: '星标收藏', unread: '稍后阅读', trash: '回收站' } : { inbox: 'Inbox', all: 'All bookmarks', favorite: 'Favorites', unread: 'Read later', trash: 'Trash' };
+  const titles = lang === 'zh' ? { inbox: '待整理收件箱', all: '全部收藏', favorite: '星标收藏', unread: '稍后阅读', attention: '需要处理', trash: '回收站' } : { inbox: 'Inbox', all: 'All bookmarks', favorite: 'Favorites', unread: 'Read later', attention: 'Needs attention', trash: 'Trash' };
   const title = (nav.type === 'category' ? categories.find((c) => c.id === nav.id)?.name : nav.type === 'smart' ? smartFolders.find((f) => f.id === nav.id)?.name : titles[nav.type]) || (lang === 'zh' ? '收藏列表' : 'Bookmarks');
   const [showFilters, setShowFilters] = useState(false);
   const isTrash = nav.type === 'trash';
+  const isAttention = nav.type === 'attention';
   const chips = filterChips(query);
   const clearFilters = useStore((s) => s.clearFilters);
   const searchAll = useStore((s) => s.searchAll);
@@ -113,7 +116,8 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
         : nav.type === 'smart' ? (lang === 'zh' ? '按目录规则自动汇集，支持继续搜索与筛选' : 'Automatically collected by rules. Search to refine')
           : nav.type === 'favorite' ? (lang === 'zh' ? '已标星的收藏，集中在这里查找' : 'Your starred bookmarks in one place')
             : nav.type === 'unread' ? (lang === 'zh' ? '尚未读完的收藏，方便接着阅读' : 'Unread bookmarks, ready to pick up again')
-              : (lang === 'zh' ? '所有已保存的链接与阅读笔记' : 'All your saved links and reading notes');
+              : nav.type === 'attention' ? (lang === 'zh' ? '集中处理抓取失败、失效或跳转的链接' : 'Review failed, dead, or redirected links')
+                : (lang === 'zh' ? '所有已保存的链接与阅读笔记' : 'All your saved links and reading notes');
 
   return (
     <div className="zc-list-toolbar">
@@ -133,6 +137,28 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
             </Button>
             <Button disabled={batchBusy} type="text" danger icon={<DeleteOutlined />} onClick={() => modal.confirm({ title: t('toolbar.deleteForever'), content: t('toolbar.selectedN', { n }), okButtonProps: { danger: true }, okText: t('toolbar.deleteForever'), cancelText: t('common.cancel'), onOk: () => checkedAction(purgeSelected) })}>
               {t('toolbar.deleteForever')}
+            </Button>
+          </Space>
+        ) : isAttention ? (
+          <Space size={4}>
+            <Button disabled={batchBusy} type="text" icon={<ReloadOutlined />} onClick={() => void batch(async () => {
+              const result = await window.api.bookmarks.retryFetch(selectedIds);
+              await Promise.all([useStore.getState().loadBookmarks(), useStore.getState().refreshSidebarCounts()]);
+              message.info(t('linkStatus.retryQueued', { n: result.queued }));
+              clearSelection();
+            }, '')}>{t('linkStatus.retry')}</Button>
+            <Button disabled={batchBusy} type="text" icon={<LinkOutlined />} onClick={() => void batch(async () => {
+              const result = await window.api.bookmarks.useArchive(selectedIds);
+              await Promise.all([useStore.getState().loadBookmarks(), useStore.getState().refreshSidebarCounts()]);
+              message.info(t('linkStatus.archiveResult', {
+                replaced: result.replaced,
+                missing: result.missing.length,
+                failed: result.failed.length,
+              }));
+              clearSelection();
+            }, '')}>{t('linkStatus.useArchive')}</Button>
+            <Button disabled={batchBusy} type="text" danger icon={<DeleteOutlined />} onClick={() => void batch(trashSelected, '')}>
+              {t('toolbar.delete')}
             </Button>
           </Space>
         ) : (

@@ -1,7 +1,7 @@
 import NoteEditor from './NoteEditor';
 import { bookmarkMarkdown } from '../workflow';
 import React, { useEffect, useRef, useState } from 'react';
-import { Button, Typography, Tag, Space, Tooltip, Modal, Input, Select, Spin, Segmented, Dropdown } from 'antd';
+import { Alert, Button, Typography, Tag, Space, Tooltip, Modal, Input, Select, Spin, Segmented, Dropdown } from 'antd';
 import {
   ExportOutlined,
   ReloadOutlined,
@@ -13,12 +13,14 @@ import {
   SaveOutlined,
   CloseOutlined,
   MoreOutlined,
+  LinkOutlined,
 } from '@ant-design/icons';
 import { App as AntApp } from 'antd';
 import { useStore } from '../store';
 import { tagColor, relativeTime } from '../util';
 import { useI18n, translate, getLang } from '../i18n';
 import { AutoCategoryBadge } from './BookmarkItemParts';
+import { LinkStatusBadge, linkStatusDetail } from './LinkStatusBadge';
 
 export default function WebPreview({ onClose }: { onClose?: () => void } = {}): React.ReactElement {
   const { t, lang } = useI18n();
@@ -42,6 +44,7 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
   const [saving, setSaving] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [autoActionBusy, setAutoActionBusy] = useState(false);
+  const [linkActionBusy, setLinkActionBusy] = useState(false);
   const [expandedTags, setExpandedTags] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -175,6 +178,38 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
     }
   };
 
+  const hasLinkProblem = selected.status === 'dead' || selected.fetchState === 'failed' || !!selected.finalUrl;
+  const runLinkAction = async (action: 'retryFetch' | 'useArchive' | 'useFinalUrl'): Promise<void> => {
+    const id = selected.id;
+    setLinkActionBusy(true);
+    try {
+      if (action === 'retryFetch') {
+        const result = await window.api.bookmarks.retryFetch([id]);
+        message.info(t('linkStatus.retryQueued', { n: result.queued }));
+      } else if (action === 'useArchive') {
+        const result = await window.api.bookmarks.useArchive([id]);
+        message.info(t('linkStatus.archiveResult', {
+          replaced: result.replaced,
+          missing: result.missing.length,
+          failed: result.failed.length,
+        }));
+      } else {
+        const result = await window.api.bookmarks.useFinalUrl([id]);
+        message.info(t('linkStatus.finalUrlResult', {
+          replaced: result.replaced,
+          failed: result.failed.length,
+        }));
+      }
+      const updated = await window.api.bookmarks.get(id);
+      if (updated && activeId.current === id) applyUpdatedBookmark(updated);
+      await Promise.all([loadBookmarks(), useStore.getState().refreshSidebarCounts()]);
+    } catch (error) {
+      message.error(String(error instanceof Error ? error.message : error));
+    } finally {
+      setLinkActionBusy(false);
+    }
+  };
+
   const selectedCategory = categories.find((category) => category.id === selected.categoryId)?.name;
 
   return (
@@ -198,6 +233,12 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
             { key: 'edit', label: t('preview.editTip') },
             { key: 'archive', label: t('preview.archiveTip'), disabled: archiving },
             { key: 'reenrich', label: t('preview.reenrichTip') },
+            ...(hasLinkProblem ? [
+              { type: 'divider' as const },
+              { key: 'retryFetch', label: t('linkStatus.retry'), disabled: linkActionBusy },
+              { key: 'useArchive', label: t('linkStatus.useArchive'), disabled: linkActionBusy },
+              ...(selected.finalUrl ? [{ key: 'useFinalUrl', label: t('linkStatus.useFinalUrl'), disabled: linkActionBusy }] : []),
+            ] : []),
           ], onClick: ({ key }) => {
             if (key === 'copy') navigator.clipboard.writeText(bookmarkMarkdown(selected)).then(() => message.success(lang === 'zh' ? '已复制 Markdown 引用与已保存笔记' : 'Citation and saved notes copied'), () => message.error(lang === 'zh' ? '复制失败，请手动复制链接' : 'Could not copy. Please copy the link manually.'));
             if (key === 'star') void toggleFavorite(selected);
@@ -205,8 +246,26 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
             if (key === 'edit') openEdit();
             if (key === 'archive') void doArchive();
             if (key === 'reenrich') void window.api.bookmarks.reenrich(selected.id).then(() => message.info(t('preview.queuedAi')), () => message.error(t('preview.readerFailed')));
+            if (key === 'retryFetch' || key === 'useArchive' || key === 'useFinalUrl') void runLinkAction(key);
           } }}><Button type="text" icon={<MoreOutlined />} aria-label={lang === 'zh' ? '更多收藏操作' : 'More bookmark actions'} /></Dropdown>
         </div>
+        {hasLinkProblem && (
+          <Alert
+            type={selected.status === 'dead' ? 'error' : selected.fetchState === 'failed' ? 'warning' : 'info'}
+            showIcon
+            message={<LinkStatusBadge bookmark={selected} />}
+            description={
+              <Space direction="vertical" size={4}>
+                <Typography.Text type="secondary">{linkStatusDetail(selected, t)}</Typography.Text>
+                <Space wrap size={4}>
+                  <Button size="small" disabled={linkActionBusy} onClick={() => void runLinkAction('retryFetch')}>{t('linkStatus.retry')}</Button>
+                  <Button size="small" disabled={linkActionBusy} icon={<LinkOutlined />} onClick={() => void runLinkAction('useArchive')}>{t('linkStatus.useArchive')}</Button>
+                  {selected.finalUrl && <Button size="small" disabled={linkActionBusy} onClick={() => void runLinkAction('useFinalUrl')}>{t('linkStatus.useFinalUrl')}</Button>}
+                </Space>
+              </Space>
+            }
+          />
+        )}
         {selected.description && (
           <Typography.Paragraph type="secondary" ellipsis={{ rows: 2 }} style={{ fontSize: 12, margin: '6px 0 0' }}>
             {selected.description}

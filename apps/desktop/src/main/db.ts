@@ -15,6 +15,7 @@ import type {
   Tag,
 } from '@zhicang/shared';
 import { CATEGORY_ROLE_PRESETS } from '@zhicang/shared';
+import { MAX_FETCH_ATTEMPTS, isMeaningfulRedirect, nextRetryAt } from './fetch-status';
 
 export type UndoField = 'category' | 'deleted' | 'favorite' | 'readState' | 'tags';
 
@@ -181,6 +182,12 @@ function migrate(): void {
   addColumnIfMissing('bookmarks', 'snapshot_at', 'INTEGER');
   addColumnIfMissing('bookmarks', 'auto_category', 'INTEGER DEFAULT 0');
   addColumnIfMissing('bookmarks', 'local_classified_at', 'INTEGER');
+  addColumnIfMissing('bookmarks', 'fetch_state', "TEXT DEFAULT 'ok'");
+  addColumnIfMissing('bookmarks', 'fetch_error', 'TEXT');
+  addColumnIfMissing('bookmarks', 'fetch_attempts', 'INTEGER DEFAULT 0');
+  addColumnIfMissing('bookmarks', 'next_fetch_at', 'INTEGER');
+  addColumnIfMissing('bookmarks', 'final_url', 'TEXT');
+  addColumnIfMissing('bookmarks', 'original_url', 'TEXT');
   addColumnIfMissing('bookmark_tags', 'source', "TEXT DEFAULT 'user'");
   db.exec('CREATE INDEX IF NOT EXISTS idx_bookmarks_deleted ON bookmarks(deleted_at)');
   // 标签筛选 / 标签计数按 tag_id 反查；主键 (bookmark_id, tag_id) 无法覆盖这一方向。
@@ -189,6 +196,7 @@ function migrate(): void {
   db.exec('CREATE INDEX IF NOT EXISTS idx_bookmarks_list ON bookmarks(deleted_at, pinned DESC, created_at DESC)');
   // 增量同步按 updated_at 取变更。
   db.exec('CREATE INDEX IF NOT EXISTS idx_bookmarks_updated ON bookmarks(updated_at)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_bookmarks_fetch_retry ON bookmarks(fetch_state, next_fetch_at)');
 
   migrateFts();
 }
@@ -679,6 +687,138 @@ export function updateBookmark(id: number, patch: UpdatablePatch): Bookmark {
   return b;
 }
 
+export function recordFetchSuccess(
+  id: number,
+  input: { finalUrl: string | null; httpStatus: number },
+): Bookmark | null {
+  const row = prep('SELECT status, updated_at FROM bookmarks WHERE id = ?').get(id) as
+    { status: string; updated_at: number } | undefined;
+  if (!row) return null;
+  const finalUrl = input.finalUrl && isMeaningfulRedirect(getBookmark(id)?.url ?? '', input.finalUrl)
+    ? input.finalUrl
+    : null;
+  const updatedAt = row.status === 'dead' ? Math.max(Date.now(), row.updated_at + 1) : row.updated_at;
+  prep(
+    `UPDATE bookmarks SET fetch_state = 'ok', fetch_error = NULL, fetch_attempts = 0,
+     next_fetch_at = NULL, final_url = ?, status = CASE WHEN status = 'dead' THEN 'active' ELSE status END,
+     http_status = CASE WHEN status = 'dead' THEN ? ELSE http_status END, updated_at = ? WHERE id = ?`,
+  ).run(finalUrl, input.httpStatus, updatedAt, id);
+  return getBookmark(id);
+}
+
+export function recordFetchFailure(
+  id: number,
+  input: { code: string; retriable: boolean; httpStatus?: number | null; countAttempt: boolean },
+): Bookmark | null {
+  const row = prep('SELECT fetch_attempts, status, updated_at FROM bookmarks WHERE id = ?').get(id) as
+    { fetch_attempts: number; status: string; updated_at: number } | undefined;
+  if (!row) return null;
+  const attempts = (row.fetch_attempts ?? 0) + (input.countAttempt ? 1 : 0);
+  const nextAt = input.code === 'offline' || !input.retriable
+    ? null
+    : nextRetryAt(attempts, Date.now());
+  const deadStatus = input.httpStatus === 404 || input.httpStatus === 410;
+  const statusChanged = deadStatus && row.status !== 'dead';
+  const updatedAt = statusChanged ? Math.max(Date.now(), row.updated_at + 1) : row.updated_at;
+  prep(
+    `UPDATE bookmarks SET fetch_state = 'failed', fetch_error = ?, fetch_attempts = ?, next_fetch_at = ?,
+     status = CASE WHEN ? THEN 'dead' ELSE status END,
+     http_status = CASE WHEN ? THEN ? ELSE http_status END, updated_at = ? WHERE id = ?`,
+  ).run(
+    input.code,
+    attempts,
+    nextAt,
+    deadStatus ? 1 : 0,
+    input.httpStatus != null ? 1 : 0,
+    input.httpStatus ?? null,
+    updatedAt,
+    id,
+  );
+  return getBookmark(id);
+}
+
+export function dueFetchRetries(now: number, limit: number): number[] {
+  return (prep(
+    `SELECT id FROM bookmarks WHERE fetch_state = 'failed' AND next_fetch_at IS NOT NULL
+     AND next_fetch_at <= ? AND fetch_attempts < ? AND deleted_at IS NULL
+     ORDER BY next_fetch_at, id LIMIT ?`,
+  ).all(now, MAX_FETCH_ATTEMPTS, Math.max(0, Math.min(1000, Math.floor(limit)))) as { id: number }[])
+    .map((row) => row.id);
+}
+
+export function waitingForNetwork(limit: number): number[] {
+  return (prep(
+    `SELECT id FROM bookmarks WHERE fetch_state = 'failed' AND fetch_attempts < ?
+     AND next_fetch_at IS NULL AND deleted_at IS NULL
+     AND (fetch_error IN ('offline', 'dns', 'timeout', 'refused', 'network', 'http_408', 'http_425', 'http_429')
+       OR fetch_error GLOB 'http_5[0-9][0-9]')
+     ORDER BY updated_at, id LIMIT ?`,
+  ).all(MAX_FETCH_ATTEMPTS, Math.max(0, Math.min(1000, Math.floor(limit)))) as { id: number }[])
+    .map((row) => row.id);
+}
+
+export function attentionCount(): number {
+  return (prep(
+    `SELECT COUNT(*) AS c FROM bookmarks WHERE deleted_at IS NULL
+     AND (fetch_state = 'failed' OR status = 'dead' OR final_url IS NOT NULL)`,
+  ).get() as { c: number }).c;
+}
+
+export function resetFetchRetry(ids: number[]): number[] {
+  const uniqueIds = [...new Set(ids)];
+  const resetIds: number[] = [];
+  for (let i = 0; i < uniqueIds.length; i += TAG_BATCH) {
+    const chunk = uniqueIds.slice(i, i + TAG_BATCH);
+    const query = `UPDATE bookmarks SET fetch_attempts = 0, next_fetch_at = NULL
+      WHERE deleted_at IS NULL AND id IN (${chunk.map(() => '?').join(',')})`;
+    const update = chunk.length === TAG_BATCH ? prep(query) : db.prepare(query);
+    update.run(...chunk);
+    const select = `SELECT id FROM bookmarks WHERE deleted_at IS NULL AND id IN (${chunk.map(() => '?').join(',')})`;
+    resetIds.push(...((chunk.length === TAG_BATCH ? prep(select) : db.prepare(select)).all(...chunk) as { id: number }[]).map((row) => row.id));
+  }
+  return resetIds;
+}
+
+export function recordLinkCheck(
+  id: number,
+  input: { httpStatus: number | null; finalUrl: string | null },
+): Bookmark | null {
+  const bookmark = getBookmark(id);
+  if (!bookmark) return null;
+  const finalUrl = input.finalUrl && isMeaningfulRedirect(bookmark.url, input.finalUrl) ? input.finalUrl : null;
+  const now = Date.now();
+  const status = input.httpStatus == null || input.httpStatus >= 400 ? 'dead' : 'active';
+  const updatedAt = status === bookmark.status ? bookmark.updatedAt : Math.max(now, bookmark.updatedAt + 1);
+  prep(
+    `UPDATE bookmarks SET status = ?, http_status = ?, last_check_at = ?, final_url = ?, updated_at = ?
+     WHERE id = ?`,
+  ).run(status, input.httpStatus, now, finalUrl, updatedAt, id);
+  return getBookmark(id);
+}
+
+export function replaceBookmarkUrl(id: number, newUrl: string): Bookmark {
+  const url = newUrl.trim();
+  const parsed = new URL(url);
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('仅支持 HTTP / HTTPS 网页链接');
+  return db.transaction(() => {
+    const current = prep('SELECT url, original_url FROM bookmarks WHERE id = ?').get(id) as
+      { url: string; original_url: string | null } | undefined;
+    if (!current) throw new Error('收藏不存在');
+    const urlHash = hashUrl(url);
+    const duplicate = prep('SELECT id FROM bookmarks WHERE url_hash = ? AND id != ?').get(urlHash, id) as
+      { id: number } | undefined;
+    if (duplicate) throw new Error('该网址已被其他收藏使用');
+    prep(
+      `UPDATE bookmarks SET url = ?, url_hash = ?, original_url = COALESCE(original_url, url),
+       final_url = NULL, fetch_state = 'ok', fetch_error = NULL, fetch_attempts = 0, next_fetch_at = NULL,
+       status = 'active', http_status = NULL, updated_at = ? WHERE id = ?`,
+    ).run(url, urlHash, Date.now(), id);
+    const bookmark = getBookmark(id)!;
+    syncFts(bookmark);
+    return bookmark;
+  })();
+}
+
 export function captureUndoState(ids: number[], fields: UndoField[]): BookmarkUndoState[] {
   const uniqueIds = [...new Set(ids)];
   if (!uniqueIds.length) return [];
@@ -999,6 +1139,9 @@ function buildWhere(q: BookmarkQuery): { from: string; where: string[]; params: 
     where.push('b.status = ?');
     params.push(q.status);
   }
+  if (q.needsAttention) {
+    where.push("b.deleted_at IS NULL AND (b.fetch_state = 'failed' OR b.status = 'dead' OR b.final_url IS NOT NULL)");
+  }
   if (q.favorite) where.push('b.favorite = 1');
   if (q.pinned) where.push('b.pinned = 1');
   if (q.readState) {
@@ -1091,7 +1234,8 @@ export function queryBookmarks(q: BookmarkQuery): { items: Bookmark[]; total: nu
     ? `b.id, b.url, b.url_hash, b.title, b.description, b.favicon, b.image, b.category_id,
        b.status, b.ai_state, b.visited_at, b.created_at, b.updated_at, b.favorite, b.pinned,
        b.read_state, b.notes, b.visit_count, b.snapshot, b.snapshot_at, b.http_status,
-       b.last_check_at, b.sort_index, b.deleted_at, b.auto_category`
+       b.last_check_at, b.sort_index, b.deleted_at, b.auto_category, b.fetch_state, b.fetch_error,
+       b.fetch_attempts, b.next_fetch_at, b.final_url, b.original_url`
     : 'b.*';
   const rows = db
     .prepare(`SELECT ${columns} ${from} ${whereSql} ORDER BY ${bookmarkOrder(q)} LIMIT ? OFFSET ?`)
@@ -1483,6 +1627,12 @@ function mapBookmark(r: any, tagData: BookmarkTagData): Bookmark {
     categoryId: r.category_id,
     contentExcerpt: r.content_excerpt,
     status: r.status,
+    fetchState: r.fetch_state === 'failed' ? 'failed' : 'ok',
+    fetchError: r.fetch_error ?? null,
+    fetchAttempts: r.fetch_attempts ?? 0,
+    nextFetchAt: r.next_fetch_at ?? null,
+    finalUrl: r.final_url ?? null,
+    originalUrl: r.original_url ?? null,
     aiState: r.ai_state,
     tags: tagData.tags,
     autoCategory: !!r.auto_category,

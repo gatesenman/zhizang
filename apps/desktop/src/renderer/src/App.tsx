@@ -88,7 +88,6 @@ export default function App(): React.ReactElement {
   const setAiStatus = useStore((s) => s.setAiStatus);
   const loadBookmarks = useStore((s) => s.loadBookmarks);
   const loadCategories = useStore((s) => s.loadCategories);
-  const loadTags = useStore((s) => s.loadTags);
   const runSync = useStore((s) => s.runSync);
   const syncing = useStore((s) => s.syncing);
   const lastSyncAt = useStore((s) => s.lastSyncAt);
@@ -173,9 +172,9 @@ export default function App(): React.ReactElement {
       if (refreshTimer) return;
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
-        void loadBookmarks();
-        void loadCategories();
-        void loadTags();
+        const store = useStore.getState();
+        void store.loadBookmarks();
+        void store.refreshSidebarCounts();
       }, 250);
     };
     const offUpd = window.api.on('bookmark:updated', (b) => {
