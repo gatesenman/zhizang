@@ -103,11 +103,21 @@ export default function App(): React.ReactElement {
 
   useEffect(() => {
     init().then(async () => { setTrial((await window.api.settings.get('local_mode')) === '1'); }).catch((e) => setInitError(String(e?.message ?? e))).finally(() => setInitializing(false));
+    // 批量富化 / 探活 / 导入时主进程会连续推送大量事件；当前行即时更新，
+    // 列表与侧栏的整体重查合并为一次（尾沿 250ms），避免每个事件触发 5 次 IPC 查询。
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = (): void => {
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        void loadBookmarks();
+        void loadCategories();
+        void loadTags();
+      }, 250);
+    };
     const offUpd = window.api.on('bookmark:updated', (b) => {
       applyUpdatedBookmark(b);
-      void loadTags();
-      void loadCategories();
-      void loadBookmarks();
+      scheduleRefresh();
     });
     const offAi = window.api.on('ai:status', (s) => setAiStatus(s));
     const offToast = window.api.on('toast', (toast: { type: string; message: string }) => {
@@ -121,11 +131,7 @@ export default function App(): React.ReactElement {
         void loadBookmarks();
       }
     });
-    const offChanged = window.api.on('bookmarks:changed', () => {
-      void loadBookmarks();
-      void loadCategories();
-      void loadTags();
-    });
+    const offChanged = window.api.on('bookmarks:changed', scheduleRefresh);
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || (e.target instanceof HTMLElement && e.target.closest('.zc-note-editor'))) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -143,6 +149,7 @@ export default function App(): React.ReactElement {
       offToast();
       offLinks();
       offChanged();
+      if (refreshTimer) clearTimeout(refreshTimer);
       window.removeEventListener('keydown', onKey);
     };
     // 仅挂载时初始化一次（注册 IPC 监听与快捷键），依赖刻意留空。

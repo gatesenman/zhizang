@@ -9,6 +9,40 @@ export function getLastSyncAt(): number {
   return Number(getSetting(LAST_SYNC_KEY) || 0);
 }
 
+// 推送游标用本机时钟（与 bookmarks.updated_at 同源），拉取游标用服务端时钟：
+// 两者分开保存，本机与服务器时钟不一致时不会漏推本地修改。
+const PUSH_CURSOR_KEY = 'sync_push_cursor';
+// 单批推送上限：条数与服务端 SYNC_MAX_PUSH 对齐留余量，字节数远低于服务端请求体上限。
+const PUSH_BATCH_ITEMS = 500;
+const PUSH_BATCH_BYTES = 1_000_000;
+// 拉取时回看一小段，覆盖「其它设备的写入在本次读取之后才提交」的并发窗口；重复下发由 LWW 去重。
+const PULL_OVERLAP_MS = 10_000;
+const MAX_PULL_PAGES = 1000;
+
+function pushCursor(): number {
+  const own = getSetting(PUSH_CURSOR_KEY);
+  // 升级前只有一个游标：沿用它，行为与旧版一致。
+  return Number(own ?? getSetting(LAST_SYNC_KEY) ?? 0) || 0;
+}
+
+export function batchForPush(items: SyncPushItem[]): SyncPushItem[][] {
+  const batches: SyncPushItem[][] = [];
+  let current: SyncPushItem[] = [];
+  let bytes = 0;
+  for (const it of items) {
+    const size = Buffer.byteLength(JSON.stringify(it));
+    if (current.length && (current.length >= PUSH_BATCH_ITEMS || bytes + size > PUSH_BATCH_BYTES)) {
+      batches.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(it);
+    bytes += size;
+  }
+  if (current.length) batches.push(current);
+  return batches;
+}
+
 export interface SyncResult {
   pushed: number;
   pulled: number;
@@ -16,29 +50,73 @@ export interface SyncResult {
 }
 
 // 双向同步：把本地自上次同步以来的变更推送到云端，并拉取云端变更（last-write-wins）
-export async function runSync(transport: typeof fetch = netFetch): Promise<SyncResult> {
+let running: Promise<SyncResult> | null = null;
+
+// 手动同步与定时同步可能同时触发：复用进行中的那一次，避免并发推拉互相覆盖游标。
+export function runSync(transport: typeof fetch = netFetch): Promise<SyncResult> {
+  if (!running) running = doSync(transport).finally(() => { running = null; });
+  return running;
+}
+
+async function doSync(transport: typeof fetch): Promise<SyncResult> {
   const token = getLicenseToken();
   if (!token || !getLicenseStatus().activated) throw new Error('未激活或许可证失效，无法同步');
+  const url = `${getBackendUrl().replace(/\/$/, '')}/sync`;
+  const post = async (since: number, items: SyncPushItem[]): Promise<SyncResponse> => {
+    const res = await transport(url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(30000),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ since, items }),
+    });
+    if (!res.ok) {
+      const t = await res.text().catch(() => '');
+      throw new Error(`同步失败 (${res.status}) ${t.slice(0, 120)}`);
+    }
+    const data = (await res.json()) as SyncResponse;
+    if (!data || !Array.isArray(data.items) || !Number.isFinite(data.serverTime)) throw new Error('同步响应格式无效，未更新同步游标');
+    return data;
+  };
   try {
-  const since = getLastSyncAt();
-  const local: SyncPushItem[] = changedSince(since);
+    const pullStart = getLastSyncAt();
+    const local: SyncPushItem[] = changedSince(pushCursor());
+    let pulled = 0;
+    let serverTime = 0;
+    let since = Math.max(0, pullStart - PULL_OVERLAP_MS);
 
-  const res = await transport(`${getBackendUrl().replace(/\/$/, '')}/sync`, {
-    method: 'POST',
-    signal: AbortSignal.timeout(30000),
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ since, items: local }),
-  });
-  if (!res.ok) {
-    const t = await res.text().catch(() => '');
-    throw new Error(`同步失败 (${res.status}) ${t.slice(0, 120)}`);
-  }
-  const data = (await res.json()) as SyncResponse;
-  if (!data || !Array.isArray(data.items) || !Number.isFinite(data.serverTime)) throw new Error('同步响应格式无效，未更新同步游标');
-  const { applied } = applyRemote(data.items || []);
-  setSetting(LAST_SYNC_KEY, String(data.serverTime || Date.now()));
-  setSetting('sync_last_error', '');
-  return { pushed: local.length, pulled: applied, serverTime: data.serverTime };
+    // 1) 分批推送；每批成功即推进推送游标，中途失败下次从断点续传。
+    //    第一批（哪怕为空）同时拉回第一页。
+    const batches = batchForPush(local);
+    if (!batches.length) batches.push([]);
+    let data!: SyncResponse;
+    for (let i = 0; i < batches.length; i++) {
+      const batch = batches[i];
+      const last = i === batches.length - 1;
+      // 中间批次只推不拉（since 取极大值），最后一批再带真实游标拉回第一页。
+      data = await post(last ? since : Number.MAX_SAFE_INTEGER, batch);
+      if (!batch.length) continue;
+      // 批量操作会让大量记录共享同一 updated_at：下一批若还有相同时间戳，游标停在它之前，
+      // 这样中途失败后重试不会跳过尚未推送的那部分。
+      const end = batch[batch.length - 1].updatedAt;
+      const cursor = !last && batches[i + 1][0].updatedAt === end ? end - 1 : end;
+      if (cursor > pushCursor()) setSetting(PUSH_CURSOR_KEY, String(cursor));
+    }
+    // 2) 按页拉取直到服务端没有更多变更。
+    for (let page = 0; ; page++) {
+      pulled += applyRemote(data.items).applied;
+      serverTime = data.serverTime;
+      if (!data.hasMore || !Number.isFinite(data.nextSince) || data.nextSince! <= since || page >= MAX_PULL_PAGES) {
+        since = data.hasMore ? since : data.nextSince ?? data.serverTime;
+        break;
+      }
+      since = data.nextSince!;
+      // 每页落盘游标：大库首次同步被打断后可续拉。
+      setSetting(LAST_SYNC_KEY, String(since));
+      data = await post(since, []);
+    }
+    setSetting(LAST_SYNC_KEY, String(since || serverTime || Date.now()));
+    setSetting('sync_last_error', '');
+    return { pushed: local.length, pulled, serverTime };
   } catch (e) {
     setSetting('sync_last_error', String((e as Error).message ?? e));
     throw e;

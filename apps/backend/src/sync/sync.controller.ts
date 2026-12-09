@@ -4,7 +4,7 @@ import { Req } from '@nestjs/common';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { verifyLicense } from '@zhicang/shared';
-import type { LicensePayload, SyncPushItem } from '@zhicang/shared';
+import type { LicensePayload, SyncPushItem, SyncResponse } from '@zhicang/shared';
 import { SyncService } from './sync.service';
 
 function loadPublicKey(): string {
@@ -39,8 +39,8 @@ export class SyncController {
   async run(
     @Req() req: Request,
     @Body() body: { since?: number; items?: SyncPushItem[] },
-  ): Promise<{ items: SyncPushItem[]; serverTime: number }> {
+  ): Promise<SyncResponse> {
     const email = this.auth(req);
-    return this.sync.sync(email, body.since ?? 0, body.items ?? []);
+    return this.sync.sync(email, Number(body?.since ?? 0), body?.items ?? []);
   }
 }

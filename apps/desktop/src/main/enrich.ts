@@ -14,6 +14,31 @@ export interface SiteMeta {
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
+// 抓取页面只为解析元信息/正文：限制读取量，避免超大页面或误指向的大文件把主进程内存撑爆。
+const MAX_PAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 1_500_000;
+
+export async function readTextCapped(res: Response, maxBytes = MAX_PAGE_BYTES): Promise<string> {
+  const reader = res.body?.getReader();
+  if (!reader) return (await res.text()).slice(0, maxBytes);
+  const decoder = new TextDecoder();
+  let out = '';
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const room = maxBytes - received;
+    if (value.byteLength >= room) {
+      out += decoder.decode(value.subarray(0, room), { stream: true });
+      await reader.cancel().catch(() => undefined);
+      break;
+    }
+    received += value.byteLength;
+    out += decoder.decode(value, { stream: true });
+  }
+  return out + decoder.decode();
+}
+
 export async function fetchSiteMeta(rawUrl: string): Promise<SiteMeta> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
@@ -23,7 +48,7 @@ export async function fetchSiteMeta(rawUrl: string): Promise<SiteMeta> {
       signal: controller.signal,
       redirect: 'follow',
     });
-    const html = await res.text();
+    const html = await readTextCapped(res);
     const $ = cheerio.load(html);
     const origin = new URL(rawUrl).origin;
 
@@ -67,6 +92,8 @@ export async function checkLink(url: string): Promise<number | null> {
     // 部分站点不支持 HEAD，回退 GET
     if (res.status === 405 || res.status === 501) {
       res = await netFetch(url, { method: 'GET', headers: { 'User-Agent': UA }, signal: controller.signal, redirect: 'follow' });
+      // 只要状态码：立即放弃响应体，不把整页下载完。
+      void res.body?.cancel().catch(() => undefined);
     }
     return res.status;
   } catch {
@@ -82,7 +109,7 @@ export async function fetchReadable(rawUrl: string): Promise<{ title: string; ht
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
     const res = await netFetch(rawUrl, { headers: { 'User-Agent': UA }, signal: controller.signal, redirect: 'follow' });
-    const raw = await res.text();
+    const raw = await readTextCapped(res);
     const $ = cheerio.load(raw);
     const title = $('meta[property="og:title"]').attr('content') || $('title').first().text() || rawUrl;
     $('script, style, noscript, iframe, svg, nav, footer, header, form, button, input').remove();
@@ -166,8 +193,13 @@ async function imageToDataUri(url: string): Promise<string | null> {
     if (!res.ok) return null;
     const type = res.headers.get('content-type') || 'image/png';
     if (!type.startsWith('image/')) return null;
+    // 声明了长度且超限的图片直接跳过，不先整张下载再丢弃。
+    if (Number(res.headers.get('content-length') ?? 0) > MAX_IMAGE_BYTES) {
+      void res.body?.cancel().catch(() => undefined);
+      return null;
+    }
     const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > 1_500_000) return null;
+    if (buf.length > MAX_IMAGE_BYTES) return null;
     return `data:${type};base64,${buf.toString('base64')}`;
   } finally {
     clearTimeout(timeout);

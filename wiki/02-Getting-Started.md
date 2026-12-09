@@ -69,6 +69,7 @@ pnpm deploy                # = bash scripts/deploy.sh
 | `PORTAL_URL` / `PUBLIC_BASE_URL` | 对外地址（支付回跳 / 回调 URL 拼接） |
 | `NEXT_PUBLIC_API_BASE` | 门户访问后端的地址（构建期注入） |
 | `THROTTLE_TTL` / `THROTTLE_LIMIT` | 全局限流窗口毫秒 / 次数（默认 60000 / 120） |
+| `JSON_BODY_LIMIT` | 后端 JSON 请求体上限（默认 `8mb`，云同步分批推送需要） |
 
 > **支付 / 邮件 / 登录渠道及凭证不走 `.env`**，而是在**管理后台 → 设置**中配置（持久化到 `settings` 表，可热切换）。留空即默认走本地 mock 收银台 / console 打印邮件，便于先跑通流程，凭证后填。详见 [wiki/06](./06-Backend-And-Licensing.md)。
 
@@ -80,6 +81,8 @@ pnpm deploy                # = bash scripts/deploy.sh
 | `scripts/run-desktop.sh` | 单独起桌面端（`--rebuild` 重建原生模块） |
 | `scripts/run-backend.sh` / `scripts/run-portal.sh` | 单独起后端 / 门户 |
 | `scripts/deploy.sh` | Docker 一键部署后端 + 门户 + Postgres |
+| `scripts/run-desktop-bench.mjs` | 桌面端数据层基准（`pnpm --filter @zhicang/desktop bench`，用 Electron 运行时，默认 2 万条） |
+| `scripts/smoke-backend.mjs` | 后端真实 HTTP 冒烟（`pnpm test:backend:e2e`）；`ZHICANG_SMOKE_DATABASE_URL` 可指向一次性 PostgreSQL |
 
 ## 相关源码
 
