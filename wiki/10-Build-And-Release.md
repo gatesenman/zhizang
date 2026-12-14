@@ -108,6 +108,12 @@ pnpm build:extension   # → apps/extension/dist/zhicang-chrome.zip, zhicang-fir
 
 仓库附 `.github/workflows/release.yml`：打 tag 后在 `macos-latest` / `windows-latest` / `ubuntu-latest` 上分别产出三端安装包（macOS 可在此完成签名 / 公证产出正规 `.dmg`）。
 
+## 0.4.4 预览版
+
+发布工作流构建 Windows x64 安装版和便携版、macOS arm64 DMG 及 Linux x64 ZIP。Windows 保留 NSIS 模板校验与 Electron / SQLite 启动测试，macOS 校验磁盘映像及包内应用版本、架构，Linux ZIP 需解包验证 Electron 和 SQLite。
+
+CI 继续执行全依赖审计。pnpm 锁定已修复的 `cross-spawn` 7.x，并将 `tar` 8.x 限定到当前 `app-builder-lib` 和 `node-gyp`。
+
 ## 相关源码
 
 - `apps/desktop/electron.vite.config.ts`、`apps/desktop/package.json`（build 配置 + `electronVersion` + `publish`）
