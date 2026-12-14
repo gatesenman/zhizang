@@ -33,6 +33,7 @@ test('transitive audit fixes keep tar scoped to the reviewed build tools', () =>
   const gypRequire = createRequire(rebuildRequire.resolve('node-gyp/package.json'));
   assert.equal(libraryRequire('tar/package.json').version, '8.0.2');
   assert.equal(gypRequire('tar/package.json').version, '8.0.2');
+  assert.match(readFileSync(rebuildRequire.resolve('node-gyp/lib/install.js'), 'utf8'), /input: source\.iterator\(\{ destroyOnReturn: false \}\)/);
   assert.equal(resolveFrom('apps/mcp', 'cross-spawn').version, '7.1.1');
 });
 test('historical 0.4.0 evidence preserves raw original production audit and keeps production findings separate from all-dependency audit', () => {

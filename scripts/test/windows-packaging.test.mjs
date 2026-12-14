@@ -10,7 +10,8 @@ const root = new URL('../../', import.meta.url);
 test('actual pinned builder includes exact reviewed upstream fix', () => assert.equal(assertWindowsPackaging().builder, '26.18.0'));
 test('pnpm locks reviewed upstream NSIS without blanket overrides; historical patch remains available', () => {
   const pkg = JSON.parse(readFileSync(new URL('package.json', root)));
-  assert.equal(pkg.pnpm.patchedDependencies, undefined); assert.equal(pkg.pnpm.overrides, undefined);
+  assert.ok(Object.keys(pkg.pnpm.patchedDependencies ?? {}).every((key) => !key.startsWith('app-builder-lib')));
+  assert.ok(Object.keys(pkg.pnpm.overrides ?? {}).every((key) => !/^app-builder-lib(?:@[^>]+)?$/.test(key)));
   assert.match(readFileSync(new URL('pnpm-lock.yaml', root), 'utf8'), /app-builder-lib@26\.18\.0/);
   assert.ok(readFileSync(new URL('patches/app-builder-lib@24.13.3.patch', root), 'utf8').includes('lstrcpynW'));
 });

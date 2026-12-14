@@ -9,6 +9,11 @@ overrides:
   app-builder-lib@26.18.0>tar: 8.0.2
   node-gyp@12.4.0>tar: 8.0.2
 
+patchedDependencies:
+  node-gyp@12.4.0:
+    hash: ecweklpmvsbhjjkum7cjdixvu4
+    path: patches/node-gyp@12.4.0.patch
+
 importers:
 
   .:
@@ -5367,7 +5372,7 @@ snapshots:
       debug: 4.4.3
       node-abi: 4.43.0
       node-api-version: 0.2.1
-      node-gyp: 12.4.0
+      node-gyp: 12.4.0(patch_hash=ecweklpmvsbhjjkum7cjdixvu4)
       read-binary-file-arch: 1.0.6
     transitivePeerDependencies:
       - supports-color
@@ -8798,7 +8803,7 @@ snapshots:
       object.entries: 1.1.9
       semver: 6.3.2
 
-  node-gyp@12.4.0:
+  node-gyp@12.4.0(patch_hash=ecweklpmvsbhjjkum7cjdixvu4):
     dependencies:
       env-paths: 2.2.1
       exponential-backoff: 3.1.3

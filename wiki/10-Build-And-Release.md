@@ -112,7 +112,7 @@ pnpm build:extension   # → apps/extension/dist/zhicang-chrome.zip, zhicang-fir
 
 发布工作流构建 Windows x64 安装版和便携版、macOS arm64 DMG 及 Linux x64 ZIP。Windows 保留 NSIS 模板校验与 Electron / SQLite 启动测试，macOS 校验磁盘映像及包内应用版本、架构，Linux ZIP 需解包验证 Electron 和 SQLite。
 
-CI 继续执行全依赖审计。pnpm 锁定已修复的 `cross-spawn` 7.x，并将 `tar` 8.x 限定到当前 `app-builder-lib` 和 `node-gyp`。
+CI 继续执行全依赖审计。pnpm 锁定已修复的 `cross-spawn` 7.x，并将 `tar` 8.x 限定到当前 `app-builder-lib` 和 `node-gyp`。Electron Rebuild 固定使用 node-gyp 12，补丁移植 [node-gyp 13.2.0 的流式解包调用](https://github.com/nodejs/node-gyp/blob/v13.2.0/lib/install.js)，保留完整下载校验。
 
 ## 相关源码
 
