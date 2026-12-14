@@ -106,7 +106,25 @@ pnpm build:extension   # → apps/extension/dist/zhicang-chrome.zip, zhicang-fir
 
 ## CI 发布（推荐三端签名）
 
-仓库附 `.github/workflows/release.yml`：打 tag 后在 `macos-latest` / `windows-latest` / `ubuntu-latest` 上分别产出三端安装包（macOS 可在此完成签名 / 公证产出正规 `.dmg`）。
+仓库的 `.github/workflows/release.yml` 在 `macos-latest`、`windows-2022` 和 `ubuntu-latest` 构建安装包。推送版本标签会运行预览打包。构建产物保存在 Actions，发布前从实际下载链接做安装验证。
+
+### macOS Developer ID 签名与公证
+
+将发布者的 Apple 凭据配置到仓库的 GitHub Actions Secrets，然后指定包含签名流程的发布分支。例：
+
+```bash
+gh workflow run release.yml --ref feat/open-source-edition -f sign_macos=true
+```
+
+| Secret | 内容 |
+| --- | --- |
+| `MACOS_CSC_LINK` | 包含私钥的 Developer ID Application `.p12` 的 Base64 内容 |
+| `MACOS_CSC_KEY_PASSWORD` | 导出 `.p12` 时设置的密码 |
+| `MACOS_APPLE_ID` | 有公证权限的 Apple 账户 |
+| `MACOS_APPLE_APP_SPECIFIC_PASSWORD` | 该账户为公证生成的 App 专用密码 |
+| `MACOS_APPLE_TEAM_ID` | Apple Developer 团队 ID |
+
+签名构建缺少凭据时失败。工作流验证应用的 Developer ID 签名和公证票据，再公证 DMG、附加票据并检查 Gatekeeper 判定。校验通过后上传 `zhicang-macos-latest-signed` 构建产物。发布前用浏览器下载最终 DMG，在默认安全设置下走完 Finder 安装和首次启动。
 
 ## 0.4.4 预览版
 

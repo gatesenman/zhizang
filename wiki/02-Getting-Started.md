@@ -2,6 +2,8 @@
 
 Windows x64、macOS Apple Silicon 和 Linux x64 预览版可从 [GitHub Releases](https://github.com/gatesenman/zhizang/releases) 下载，发布页提供 SHA-256 校验文件。
 
+在 Apple Silicon 的 macOS 26.6.2 上，Gatekeeper 会拦截浏览器下载的 `v0.4.4-preview.1` DMG。可按下文从源码运行。签名构建流程见[构建与发布](10-Build-And-Release.md)。
+
 完整命令与平台要求见 [README](../README.md#从源码运行)。仅本地桌面无需后端、.env、注册或软件签名密钥。
 
 ```bash
