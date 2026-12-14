@@ -11,6 +11,7 @@ import {
   Progress,
   Typography,
   App as AntApp,
+  Alert,
 } from 'antd';
 import {
   SearchOutlined,
@@ -23,10 +24,12 @@ import type { GraphData, GraphOptions, EmbeddingConfig, SemanticHit } from '@zhi
 import { useStore } from '../store';
 import { ensureModel, embedTexts, embedOne } from '../embedder';
 import { useI18n } from '../i18n';
+import { cleanIpcError } from '../util';
 
 interface Props {
   open: boolean;
   onClose: () => void;
+  onOpenBookmark: (id: number) => Promise<void>;
 }
 
 const DEFAULT_OPTIONS: GraphOptions = {
@@ -38,13 +41,13 @@ const DEFAULT_OPTIONS: GraphOptions = {
   hubs: true,
 };
 
-export default function GraphModal({ open, onClose }: Props): React.ReactElement {
-  const { message } = AntApp.useApp();
+export default function GraphModal({ open, onClose, onOpenBookmark }: Props): React.ReactElement {
+  const { message, modal } = AntApp.useApp();
   const { t } = useI18n();
   const dark = useStore((s) => s.dark);
-  const select = useStore((s) => s.select);
   const fgRef = useRef<any>(null);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [canvasContainer, setCanvasContainer] = useState<HTMLDivElement | null>(null);
+  const fittedData = useRef<GraphData | null>(null);
 
   const [data, setData] = useState<GraphData>({ nodes: [], links: [] });
   const [opts, setOpts] = useState<GraphOptions>(DEFAULT_OPTIONS);
@@ -52,13 +55,15 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
   const [status, setStatus] = useState<{ total: number; embedded: number; dim: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [building, setBuilding] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [buildPct, setBuildPct] = useState<number | null>(null);
   const [query, setQuery] = useState('');
   const [highlight, setHighlight] = useState<Set<string>>(new Set());
-  const [dims, setDims] = useState({ w: 800, h: 560 });
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const [d, st, c] = await Promise.all([
         window.api.graph.data(opts),
@@ -68,6 +73,8 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
       setData(d);
       setStatus(st);
       setCfg(c);
+    } catch (error) {
+      setLoadError(cleanIpcError(error));
     } finally {
       setLoading(false);
     }
@@ -77,20 +84,20 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
     if (open) void loadData();
   }, [open, loadData]);
 
-  // 测量容器尺寸
   useEffect(() => {
-    if (!open) return;
-    const measure = (): void => {
-      const el = wrapRef.current;
-      if (el) setDims({ w: el.clientWidth, h: el.clientHeight });
-    };
-    const timer = setTimeout(measure, 60);
-    window.addEventListener('resize', measure);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('resize', measure);
-    };
-  }, [open]);
+    if (!open || !canvasContainer) return;
+    const observer = new ResizeObserver(() => {
+      const { clientWidth: w, clientHeight: h } = canvasContainer;
+      if (w && h) setDims((size) => size?.w === w && size.h === h ? size : { w, h });
+    });
+    observer.observe(canvasContainer);
+    return () => observer.disconnect();
+  }, [open, canvasContainer]);
+
+  const fitGraph = (duration: number, padding: number): void => {
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    fgRef.current?.zoomToFit(reduceMotion ? 0 : duration, padding);
+  };
 
   // API 构建进度
   useEffect(() => {
@@ -129,6 +136,8 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
         setTimeout(() => fgRef.current?.zoomToFit(600, 80, (n: any) => ids.has(n.id)), 100);
       }
       if (!ids.size) message.info(t('graph.noResults'));
+    } catch (error) {
+      message.error(cleanIpcError(error));
     } finally {
       setLoading(false);
     }
@@ -175,16 +184,34 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
     }
   };
 
-  const onNodeClick = (node: any): void => {
-    if (node?.kind === 'bookmark' && node.refId != null) {
-      void select(node.refId);
-      onClose();
-    }
+  const openFromGraph = (id: number): void => {
+    void onOpenBookmark(id).then(onClose).catch((error) => message.error(cleanIpcError(error)));
+  };
+
+  const clearVectors = (): void => {
+    modal.confirm({
+      title: t('graph.clearVecTip'),
+      content: t('graph.clearVecConfirm'),
+      okText: t('common.delete'),
+      okButtonProps: { danger: true },
+      cancelText: t('common.cancel'),
+      onOk: async () => {
+        try {
+          await window.api.graph.clearVectors();
+          setHighlight(new Set());
+          await loadData();
+        } catch (error) {
+          message.error(cleanIpcError(error));
+          throw error;
+        }
+      },
+    });
   };
 
   const bg = dark ? '#0f1115' : '#fafafa';
   const labelColor = dark ? 'rgba(230,230,230,0.9)' : 'rgba(20,20,20,0.85)';
   const hasHighlight = highlight.size > 0;
+  const matches = data.nodes.filter((node) => node.kind === 'bookmark' && highlight.has(node.id));
 
   const paintNode = useCallback(
     (node: any, ctx: CanvasRenderingContext2D, scale: number) => {
@@ -263,22 +290,25 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
             style={{ width: 320 }}
             prefix={<SearchOutlined />}
             placeholder={t('graph.searchPlaceholder')}
+            aria-label={t('graph.searchPlaceholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onPressEnter={doSearch}
             onClear={() => setHighlight(new Set())}
           />
-          <Button type="primary" icon={<SearchOutlined />} loading={loading} onClick={doSearch}>
+          <Button type="primary" icon={<SearchOutlined />} loading={loading} disabled={!query.trim()} onClick={doSearch}>
             {t('graph.searchBtn')}
           </Button>
           {hasHighlight && (
             <Tag color="purple">{t('graph.hitN', { n: highlight.size })}</Tag>
           )}
           <span style={{ flex: 1 }} />
-          <Tooltip title={t('graph.relayoutTip')}>
+          <Tooltip title={t('graph.relayoutTip')} trigger={['hover', 'focus']}>
             <Button
               icon={<AimOutlined />}
-              onClick={() => fgRef.current?.zoomToFit(600, 60)}
+              aria-label={t('graph.relayoutTip')}
+              disabled={!data.nodes.length}
+              onClick={() => fitGraph(600, 60)}
             />
           </Tooltip>
           <Tooltip
@@ -288,18 +318,17 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
                 : t('graph.buildTipOther')
             }
           >
-            <Button icon={<CloudDownloadOutlined />} loading={building} onClick={rebuild}>
+            <Button icon={<CloudDownloadOutlined />} loading={building} disabled={loading || !cfg} onClick={rebuild}>
               {cfg?.mode === 'local' ? t('graph.buildLocal') : cfg?.mode === 'api' ? t('graph.buildApi') : t('graph.rebuild')}
             </Button>
           </Tooltip>
           {cfg?.mode !== 'lexical' && status && status.embedded > 0 && (
-            <Tooltip title={t('graph.clearVecTip')}>
+            <Tooltip title={t('graph.clearVecTip')} trigger={['hover', 'focus']}>
               <Button
                 icon={<DeleteOutlined />}
-                onClick={async () => {
-                  await window.api.graph.clearVectors();
-                  await loadData();
-                }}
+                aria-label={t('graph.clearVecTip')}
+                disabled={building || loading}
+                onClick={clearVectors}
               />
             </Tooltip>
           )}
@@ -311,27 +340,29 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
           <Space size={6}>
             <Switch
               size="small"
+              aria-label={t('graph.semanticEdges')}
               checked={opts.semantic}
               onChange={(v) => setOpts({ ...opts, semantic: v })}
             />
             <Typography.Text type="secondary">{t('graph.semanticEdges')}</Typography.Text>
           </Space>
           <Space size={6}>
-            <Switch size="small" checked={opts.category} onChange={(v) => setOpts({ ...opts, category: v })} />
+            <Switch size="small" aria-label={t('graph.category')} checked={opts.category} onChange={(v) => setOpts({ ...opts, category: v })} />
             <Typography.Text type="secondary">{t('graph.category')}</Typography.Text>
           </Space>
           <Space size={6}>
-            <Switch size="small" checked={opts.tag} onChange={(v) => setOpts({ ...opts, tag: v })} />
+            <Switch size="small" aria-label={t('graph.tag')} checked={opts.tag} onChange={(v) => setOpts({ ...opts, tag: v })} />
             <Typography.Text type="secondary">{t('graph.tag')}</Typography.Text>
           </Space>
           <Space size={6}>
-            <Switch size="small" checked={opts.hubs} onChange={(v) => setOpts({ ...opts, hubs: v })} />
+            <Switch size="small" aria-label={t('graph.hubs')} checked={opts.hubs} onChange={(v) => setOpts({ ...opts, hubs: v })} />
             <Typography.Text type="secondary">{t('graph.hubs')}</Typography.Text>
           </Space>
           <Space size={6} style={{ minWidth: 200 }}>
             <Typography.Text type="secondary">{t('graph.semanticK')}</Typography.Text>
             <Slider
               style={{ width: 110 }}
+              ariaLabelForHandle={t('graph.semanticK')}
               min={1}
               max={8}
               value={opts.semanticK}
@@ -340,13 +371,21 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
             <Tag>{opts.semanticK}</Tag>
           </Space>
         </Space>
+        {loadError && <Alert type="error" showIcon message={loadError} action={<Button size="small" onClick={() => void loadData()}>{t('preview.retry')}</Button>} />}
+        {matches.length > 0 && (
+          <div className="zc-graph-matches" role="group" aria-label={t('graph.hitN', { n: matches.length })}>
+            {matches.map((node) => node.refId != null && (
+              <Button key={node.id} size="small" onClick={() => openFromGraph(node.refId!)}>{node.label}</Button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div
-        ref={wrapRef}
+        ref={setCanvasContainer}
         style={{ height: '70vh', background: bg, position: 'relative', overflow: 'hidden' }}
       >
-        {data.nodes.length === 0 ? (
+        {!data.nodes.length || !dims ? (
           <div
             style={{
               height: '100%',
@@ -356,7 +395,7 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
               color: 'rgba(0,0,0,0.35)',
             }}
           >
-            {loading ? t('graph.loadingGraph') : t('graph.emptyGraph')}
+            {loading || data.nodes.length > 0 ? t('graph.loadingGraph') : t('graph.emptyGraph')}
           </div>
         ) : (
           <ForceGraph2D
@@ -380,9 +419,16 @@ export default function GraphModal({ open, onClose }: Props): React.ReactElement
             linkWidth={(l: any) => (l.kind === 'semantic' ? Math.max(0.5, (l.weight || 0.5) * 1.5) : 0.6)}
             linkDirectionalParticles={0}
             cooldownTicks={120}
-            onNodeClick={onNodeClick}
+            onNodeClick={(node) => {
+              if (node.kind === 'bookmark' && node.refId != null) openFromGraph(node.refId);
+            }}
+            onEngineTick={() => {
+              if (hasHighlight || fittedData.current === data || !fgRef.current) return;
+              fittedData.current = data;
+              fitGraph(0, 60);
+            }}
             onEngineStop={() => {
-              if (!hasHighlight) fgRef.current?.zoomToFit(400, 40);
+              if (!hasHighlight) fitGraph(400, 40);
             }}
           />
         )}

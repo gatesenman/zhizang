@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Input, Button, Segmented, Space, Dropdown, Tooltip, Tag, App as AntApp } from 'antd';
 import {
   PlusOutlined,
@@ -79,7 +79,7 @@ export default function App(): React.ReactElement {
   const closePreview = (): void => {
     setCollapsedPreviewId(selectedId);
     // Keep the panel mounted: pending note saves and the webview survive collapsing.
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-bookmark-id="${selectedId}"]`)?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-bookmark-id="${selectedId}"] .zc-bookmark-title`)?.focus({ preventScroll: true }));
   };
   useEffect(() => {
     const focusReadingSheet = (): void => {
@@ -100,7 +100,11 @@ export default function App(): React.ReactElement {
   const [linkProgress, setLinkProgress] = useState<{ checked: number; total: number } | null>(null);
 
   useEffect(() => {
-    init().catch((e) => setInitError(String(e?.message ?? e))).finally(() => setInitializing(false));
+    init()
+      .then(() => window.api.settings.get('onboarded'))
+      .then((value) => setOnboardOpen(value !== '1'))
+      .catch((e) => setInitError(cleanIpcError(e)))
+      .finally(() => setInitializing(false));
     const offUpd = window.api.on('bookmark:updated', (b) => {
       applyUpdatedBookmark(b);
       void loadTags();
@@ -124,35 +128,47 @@ export default function App(): React.ReactElement {
       void loadCategories();
       void loadTags();
     });
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.defaultPrevented || (e.target instanceof HTMLElement && e.target.closest('.zc-note-editor'))) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setCmdOpen(true);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
-        e.preventDefault();
-        setAddOpen(true);
-      }
-    };
-    window.addEventListener('keydown', onKey);
     return () => {
       offUpd();
       offAi();
       offToast();
       offLinks();
       offChanged();
-      window.removeEventListener('keydown', onKey);
     };
-    // 仅挂载时初始化一次（注册 IPC 监听与快捷键），依赖刻意留空。
+    // 仅挂载时初始化一次（注册 IPC 监听），依赖刻意留空。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const dialogOpen = onboardOpen || settingsOpen || addOpen || cmdOpen || statsOpen || smartOpen || aiOpen || graphOpen || pasteOpen;
+  const dialogTrigger = useRef<HTMLElement | null>(null);
+  const wasDialogOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (dialogOpen) {
+      dialogTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    } else if (wasDialogOpen.current) {
+      const trigger = dialogTrigger.current;
+      const destination = trigger?.isConnected && trigger.closest('.zc-shell') ? trigger : document.getElementById('zc-search');
+      destination?.focus({ preventScroll: true });
+      dialogTrigger.current = null;
+    }
+    wasDialogOpen.current = dialogOpen;
+  }, [dialogOpen]);
   useEffect(() => {
-    if (initializing || initError) return;
-    window.api.settings.get('onboarded').then((v: string | null) => {
-      if (v !== '1') setOnboardOpen(true);
-    });
-  }, [initializing, initError]);
+    if (initializing || initError || dialogOpen) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented || e.repeat || e.isComposing || !(e.ctrlKey || e.metaKey)) return;
+      if (e.target instanceof HTMLElement && e.target.closest('.zc-note-editor, [role="dialog"], [role="alertdialog"]')) return;
+      if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen(true);
+      } else if (e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        setAddOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [initializing, initError, dialogOpen]);
 
   // 深色模式同步到 <body>：Antd 的弹窗/抽屉/下拉/全局提示通过 portal 渲染到 body，
   // 不在 App 根节点内，需把 zc-dark 挂到 body 才能让这些浮层与全局背景一并跟随主题。
@@ -173,7 +189,7 @@ export default function App(): React.ReactElement {
       if (!res) return;
       if (kind === 'yaml') message.success(t('header.importedCategories', { n: res.created }));
       else message.success(t('header.importDone', { imported: res.imported, skipped: res.skipped }));
-      await Promise.all([loadBookmarks(), loadCategories()]);
+      await Promise.all([loadBookmarks(), loadCategories(), loadTags()]);
     } catch (e) { message.error(cleanIpcError(e)); }
   };
 
@@ -238,19 +254,28 @@ export default function App(): React.ReactElement {
     } catch (e) { message.error(cleanIpcError(e)); }
   };
 
+  const openBookmark = async (id: number): Promise<void> => {
+    await useStore.getState().revealBookmark(id);
+    setCollapsedPreviewId(null);
+  };
+
   if (initializing || initError) return <div className="zc-startup"><div className="zc-logo-badge">智</div><h2>{initError ? '启动失败' : '正在打开知识库…'}</h2>{initError && <><p>{initError}</p><Button onClick={() => window.location.reload()}>重新加载</Button></>}</div>;
 
 
   const processing = (aiStatus.counts.processing ?? 0) + (aiStatus.counts.pending ?? 0);
 
   return (
-    <div className={`zc-shell ${dark ? 'zc-dark' : ''}`}>
+    <div
+      className={`zc-shell ${dark ? 'zc-dark' : ''}`}
+      ref={(node) => { if (node) node.inert = onboardOpen; }}
+    >
       <div className="zc-header">
         <div className="zc-logo">
           <span className="zc-logo-badge">智</span>
           <span>{t('header.appName')}</span>
         </div>
         <Input
+          id="zc-search"
           allowClear
           prefix={<SearchOutlined />}
           placeholder={t('header.searchPlaceholder')}
@@ -261,21 +286,16 @@ export default function App(): React.ReactElement {
           onPressEnter={() => { applyKeyword.flush(); }}
           onClear={() => { applyKeyword.cancel(); void setQuery({ keyword: '' }); }}
           suffix={
-            <Tooltip title={t('header.cmdTip')}>
-              <span
+            <Tooltip title={t('header.cmdTip')} trigger={['hover', 'focus']}>
+              <button
+                type="button"
+                className="zc-command-shortcut"
+                aria-label={t('header.cmdTip')}
+                aria-keyshortcuts="Control+K Meta+K"
                 onClick={() => setCmdOpen(true)}
-                style={{
-                  cursor: 'pointer',
-                  fontSize: 11,
-                  color: '#9aa0aa',
-                  border: '1px solid rgba(0,0,0,0.12)',
-                  borderRadius: 5,
-                  padding: '0 5px',
-                  lineHeight: '16px',
-                }}
               >
-                Ctrl K
-              </span>
+                {navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K'}
+              </button>
             </Tooltip>
           }
         />
@@ -294,17 +314,20 @@ export default function App(): React.ReactElement {
             </Tooltip>
           )}
           <Segmented
+            aria-label={lang === 'zh' ? '收藏视图' : 'Bookmark view'}
             value={view}
             onChange={(v) => setView(v as 'list' | 'card')}
             options={[
-              { value: 'card', icon: <Tooltip title={t('header.cardView')}><AppstoreOutlined /></Tooltip> },
-              { value: 'list', icon: <Tooltip title={t('header.listView')}><UnorderedListOutlined /></Tooltip> },
+              { value: 'card', title: t('header.cardView'), icon: <AppstoreOutlined aria-hidden="true" />, label: <span className="zc-visually-hidden">{t('header.cardView')}</span> },
+              { value: 'list', title: t('header.listView'), icon: <UnorderedListOutlined aria-hidden="true" />, label: <span className="zc-visually-hidden">{t('header.listView')}</span> },
             ]}
           />
           <Button type="primary" icon={<PlusOutlined />} onClick={() => setAddOpen(true)}>
             {t('header.addBookmark')}
           </Button>
           <Dropdown
+            trigger={['click']}
+            autoFocus
             menu={{
               items: [
                 { type: 'group', label: t('settings.importGroup'), children: [
@@ -331,7 +354,7 @@ export default function App(): React.ReactElement {
               },
             }}
           >
-            <Button icon={<ImportOutlined />}>{t('header.importExport')}</Button>
+            <Button aria-haspopup="menu" icon={<ImportOutlined />}>{t('header.importExport')}</Button>
           </Dropdown>
         </Space>
       </div>
@@ -339,6 +362,8 @@ export default function App(): React.ReactElement {
         <span className="zc-workspace-label">{lang === 'zh' ? '工作空间 / 本地知识库' : 'Workspace / Local library'}</span>
         <Space size={6}>
           <Dropdown
+            trigger={['click']}
+            autoFocus
             menu={{
               items: [
                 { key: 'links', icon: <LinkOutlined />, label: t('header.toolLinks') },
@@ -347,36 +372,34 @@ export default function App(): React.ReactElement {
               ],
               onClick: ({ key }) => {
                 if (key === 'links') checkLinks();
-                if (key === 'dedupe') dedupe();
+                if (key === 'dedupe') void dedupe().catch((e) => message.error(cleanIpcError(e)));
                 if (key === 'smart') setSmartOpen(true);
               },
             }}
           >
-            <Tooltip title={t('header.toolsTip')}>
-              <Button icon={<ToolOutlined />} />
-            </Tooltip>
+            <Button aria-haspopup="menu" aria-label={t('header.toolsTip')} title={t('header.toolsTip')} icon={<ToolOutlined />} />
           </Dropdown>
           <Tooltip title={t('header.aiTip')}>
             <Button icon={<RobotOutlined />} onClick={() => setAiOpen(true)}>{lang === 'zh' ? '收藏助手' : 'Assistant'}</Button>
           </Tooltip>
-          <Tooltip title={t('header.graphTip')}>
-            <Button icon={<DeploymentUnitOutlined />} onClick={() => setGraphOpen(true)} />
+          <Tooltip title={t('header.graphTip')} trigger={['hover', 'focus']}>
+            <Button aria-label={t('header.graphTip')} icon={<DeploymentUnitOutlined />} onClick={() => setGraphOpen(true)} />
           </Tooltip>
-          <Tooltip title={t('header.statsTip')}>
-            <Button icon={<BarChartOutlined />} onClick={() => setStatsOpen(true)} />
+          <Tooltip title={t('header.statsTip')} trigger={['hover', 'focus']}>
+            <Button aria-label={t('header.statsTip')} icon={<BarChartOutlined />} onClick={() => setStatsOpen(true)} />
           </Tooltip>
-          <Tooltip title={lastSyncAt ? t('header.lastSyncTip', { time: new Date(lastSyncAt).toLocaleString() }) : t('header.syncTip')}>
-            <Button icon={<SyncOutlined spin={syncing} />} onClick={doSync} />
+          <Tooltip title={lastSyncAt ? t('header.lastSyncTip', { time: new Date(lastSyncAt).toLocaleString() }) : t('header.syncTip')} trigger={['hover', 'focus']}>
+            <Button aria-label={t('header.syncTip')} aria-busy={syncing} loading={syncing} icon={<SyncOutlined />} onClick={doSync} />
           </Tooltip>
-          <Tooltip title={t('header.darkTip')}>
-            <Button icon={<BulbOutlined />} onClick={toggleDark} />
+          <Tooltip title={t('header.darkTip')} trigger={['hover', 'focus']}>
+            <Button aria-label={t('header.darkMode')} aria-pressed={dark} icon={<BulbOutlined />} onClick={toggleDark} />
           </Tooltip>
           <Tooltip title={t('header.langTip')}>
-            <Button icon={<GlobalOutlined />} onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}>
+            <Button aria-label={lang === 'zh' ? 'Switch to English' : '切换到中文'} icon={<GlobalOutlined />} onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}>
               {lang === 'zh' ? 'EN' : '中'}
             </Button>
           </Tooltip>
-          <Button aria-label={lang === 'zh' ? '设置' : 'Settings'} icon={<SettingOutlined />} onClick={() => setSettingsOpen(true)} />
+          <Button aria-label={t('header.settings')} title={t('header.settings')} icon={<SettingOutlined />} onClick={() => setSettingsOpen(true)} />
         </Space>
       </div>
 
@@ -409,12 +432,13 @@ export default function App(): React.ReactElement {
             onAdd={() => setAddOpen(true)}
             onSettings={() => setSettingsOpen(true)}
             onStats={() => setStatsOpen(true)}
+            onOpenPreview={() => setCollapsedPreviewId(null)}
           />
         )}
-        {statsOpen && <StatsModal open onClose={() => setStatsOpen(false)} />}
+        {statsOpen && <StatsModal open onClose={() => setStatsOpen(false)} onOpenBookmark={openBookmark} />}
         {smartOpen && <SmartFolderModal open onClose={() => setSmartOpen(false)} />}
-        {aiOpen && <AIPanel open onClose={() => setAiOpen(false)} />}
-        {graphOpen && <GraphModal open onClose={() => setGraphOpen(false)} />}
+        {aiOpen && <AIPanel open onClose={() => setAiOpen(false)} onOpenBookmark={openBookmark} />}
+        {graphOpen && <GraphModal open onClose={() => setGraphOpen(false)} onOpenBookmark={openBookmark} />}
         {pasteOpen && <PasteImportModal open onClose={() => setPasteOpen(false)} />}
         {onboardOpen && <OnboardingModal open onClose={() => setOnboardOpen(false)} onConfigure={() => setSettingsOpen(true)} />}
       </Suspense>

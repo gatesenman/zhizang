@@ -56,6 +56,25 @@ test('界面偏好持久化到本地，切换不修改业务数据', () => {
   assert.equal(memory.get('zc-dark'), useStore.getState().dark ? '1' : '0');
 });
 
+test('单条恢复保留其他回收站条目的选择和撤销记录', async () => {
+  const restored: number[][] = [];
+  window.api = {
+    bookmarks: {
+      restore: async (ids: number[]) => { restored.push(ids); },
+      query: async () => ({ items: [{ id: 2 }], total: 1 }),
+      trashCount: async () => 1,
+    },
+    categories: { list: async () => [], counts: async () => ({}) },
+    tags: { list: async () => [], counts: async () => ({}) },
+  } as any;
+  useStore.setState({ nav: { type: 'trash' }, selectedId: 1, selectedIds: [1, 2], undoableTrashIds: [1, 2] });
+  await useStore.getState().restoreBookmarks([1]);
+  assert.deepEqual(restored, [[1]]);
+  assert.equal(useStore.getState().selectedId, null);
+  assert.deepEqual(useStore.getState().selectedIds, [2]);
+  assert.deepEqual(useStore.getState().undoableTrashIds, [2]);
+});
+
 
 test('筛选变化清空旧多选；清除全部条件保留收件箱范围；全库搜索明确退出范围', async () => {
   const queries: any[] = [];

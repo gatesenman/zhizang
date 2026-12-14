@@ -93,10 +93,12 @@ export const netFetch: typeof fetch = (input, init) => net.fetch(input, init) as
 - 有 Key：结合 FTS5 候选 + LLM 做语义检索 / 问答（「找我之前存的那个 rust 教程」）。
 - 无 Key：直接走 FTS5 关键词检索，保证可用。
 - `ai.status()` 返回当前是否启用 LLM，用于 UI 提示。
+- 可用键盘选择示例问题并继续编辑。选择答案引用会关闭助手并在收藏库打开对应详情，包括先前已折叠的详情。复制引用按钮及反馈跟随界面语言。
+- 「最近加的收藏有哪些」直接查询过去 7 天添加的收藏，最多显示 8 条，无需模型服务。
 
 ## 相关源码
 
-- `apps/desktop/src/main/enrich.ts`
+- `apps/desktop/src/main/enrich.ts` / `apps/desktop/src/main/assistant.ts`
 - `apps/desktop/src/renderer/src/components/AIPanel.tsx` / `SettingsModal.tsx`
 - `packages/shared/src/types.ts`（`LlmConfig` / `LLM_PRESETS` / `AiEnrichResult`）
 

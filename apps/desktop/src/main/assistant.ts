@@ -20,6 +20,17 @@ export function questionTerms(question: string): string[] {
 export async function askBookmarks(question: string, cfg: LlmConfig): Promise<AssistantAnswer> {
   if (typeof question !== 'string' || !question.trim()) throw new Error('请输入检索问题');
   if (question.length > 2000) throw new Error('问题请控制在 2000 字以内');
+  const intent = question.trim().toLowerCase().replace(/[?？。]+$/, '');
+  if (intent === '最近加的收藏有哪些' || intent === 'what did i add recently') {
+    const { items, total } = queryBookmarks({ recentDays: 7, limit: 8 });
+    return {
+      mode: 'keyword',
+      refs: items.map(({ id, title, url }) => ({ id, title, url })),
+      answer: intent === 'what did i add recently'
+        ? (total ? `You saved ${total} bookmarks in the last 7 days. Showing ${items.length}.` : 'You have no saved bookmarks from the last 7 days.')
+        : (total ? `过去 7 天添加了 ${total} 条收藏，以下显示 ${items.length} 条。` : '过去 7 天没有添加收藏。'),
+    };
+  }
   const pool = new Map<number, Bookmark>();
   for (const term of questionTerms(question)) {
     for (const b of queryBookmarks({ keyword: term, limit: 12 }).items) pool.set(b.id, b);

@@ -5,7 +5,6 @@ import { bookmarkMarkdown } from '../workflow';
 import { draftNotesFor } from '../note-draft';
 import { App as AntApp } from 'antd';
 import { cleanIpcError } from '../util';
-import { useStore } from '../store';
 import { useI18n } from '../i18n';
 
 interface Ref {
@@ -23,9 +22,11 @@ interface Turn {
 export default function AIPanel({
   open,
   onClose,
+  onOpenBookmark,
 }: {
   open: boolean;
   onClose: () => void;
+  onOpenBookmark: (id: number) => Promise<void>;
 }): React.ReactElement {
   const { message } = AntApp.useApp();
   const { t, lang } = useI18n();
@@ -34,11 +35,10 @@ export default function AIPanel({
   const [q, setQ] = useState('');
   const [loading, setLoading] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
-  const reveal = useStore((s) => s.revealBookmark);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight, behavior: 'smooth' });
+    bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
   }, [turns, loading]);
 
   const ask = async (): Promise<void> => {
@@ -58,7 +58,7 @@ export default function AIPanel({
   };
 
   const openRef = (r: Ref): void => {
-    void reveal(r.id).then(onClose).catch((e) => message.error(cleanIpcError(e))); 
+    void onOpenBookmark(r.id).then(onClose).catch((e) => message.error(cleanIpcError(e)));
   };
 
   const samples = [t('ai.sample1'), t('ai.sample2'), t('ai.sample3')];
@@ -87,14 +87,14 @@ export default function AIPanel({
             />
             <div style={{ marginTop: 16, display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
               {samples.map((s) => (
-                <Tag
+                <Button
                   key={s}
-                  style={{ cursor: 'pointer', padding: '4px 10px', borderRadius: 14 }}
-                  color="purple"
+                  size="small"
+                  disabled={loading}
                   onClick={() => setQ(s)}
                 >
                   {s}
-                </Tag>
+                </Button>
               ))}
             </div>
           </div>
@@ -134,8 +134,17 @@ export default function AIPanel({
                 dataSource={turn.refs}
                 renderItem={(r, idx) => (
                   <List.Item
-                    style={{ cursor: 'pointer', padding: '6px 8px', borderRadius: 8 }}
-                    actions={[<Button key="copy" size="small" onClick={() => { navigator.clipboard.writeText(bookmarkMarkdown({ ...r, notes: draftNotesFor(r.id, '') })).then(() => message.success('引用已复制'), () => message.error('复制失败')); }}>复制引用</Button>]}
+                    style={{ padding: '6px 8px', borderRadius: 8 }}
+                    actions={[
+                      <Button key="copy" size="small" onClick={() => {
+                        void navigator.clipboard.writeText(bookmarkMarkdown({ ...r, notes: draftNotesFor(r.id, '') })).then(
+                          () => message.success(t('ai.citationCopied')),
+                          () => message.error(t('settings.copyFailed')),
+                        );
+                      }}>
+                        {t('ai.copyCitation')}
+                      </Button>,
+                    ]}
                   >
                     <Button type="link" onClick={() => openRef(r)} style={{ maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: 12 }} title={r.url}>
                       <span style={{ color: '#7c3aed', marginRight: 6 }}>[{idx + 1}]</span>
@@ -156,6 +165,7 @@ export default function AIPanel({
       </div>
       <div style={{ borderTop: '1px solid rgba(0,0,0,0.06)', padding: 12, display: 'flex', gap: 8 }}>
         <Input.TextArea
+          aria-label={t('ai.inputPlaceholder')}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder={t('ai.inputPlaceholder')}

@@ -13,12 +13,28 @@ test('supported pinned Electron and Node-API SQLite resolve from the desktop wor
   assert.equal(resolveFrom('apps/desktop', 'better-sqlite3').version, '13.2.0');
   assert.equal(app.build.nsis.deleteAppDataOnUninstall, false);
 });
-test('runtime frameworks and SDK peers use the verified fixed versions without blanket overrides', () => {
+test('runtime frameworks and SDK peers use the verified fixed versions', () => {
   assert.equal(resolveFrom('apps/portal', 'next').version, '16.4.6');
   assert.equal(resolveFrom('apps/backend', '@nestjs/core').version, '11.2.11');
   assert.equal(resolveFrom('apps/backend', '@types/express').version, '5.0.6');
   assert.equal(resolveFrom('apps/mcp', 'zod').version, '4.6.7');
-  assert.equal(manifest('package.json').pnpm.overrides, undefined);
+});
+
+test('transitive audit fixes keep tar scoped to the reviewed build tools', () => {
+  assert.deepEqual(manifest('package.json').pnpm.overrides, {
+    'cross-spawn@^7': '7.1.1',
+    'app-builder-lib@26.18.0>tar': '8.0.2',
+    'node-gyp@12.4.0>tar': '8.0.2',
+  });
+  const desktopRequire = createRequire(new URL('apps/desktop/package.json', root));
+  const builderRequire = createRequire(desktopRequire.resolve('electron-builder/package.json'));
+  const libraryRequire = createRequire(builderRequire.resolve('app-builder-lib/package.json'));
+  const rebuildRequire = createRequire(desktopRequire.resolve('@electron/rebuild'));
+  const gypRequire = createRequire(rebuildRequire.resolve('node-gyp/package.json'));
+  assert.equal(libraryRequire('tar/package.json').version, '8.0.2');
+  assert.equal(gypRequire('tar/package.json').version, '8.0.2');
+  assert.match(readFileSync(rebuildRequire.resolve('node-gyp/lib/install.js'), 'utf8'), /input: source\.iterator\(\{ destroyOnReturn: false \}\)/);
+  assert.equal(resolveFrom('apps/mcp', 'cross-spawn').version, '7.1.1');
 });
 test('historical 0.4.0 evidence preserves raw original production audit and keeps production findings separate from all-dependency audit', () => {
   const before = manifest('docs/security/audit-before-production.json');

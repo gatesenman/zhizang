@@ -1,4 +1,6 @@
-# 02 · 快速开始（0.4.1）
+# 02 · 快速开始
+
+Windows x64、macOS Apple Silicon 和 Linux x64 预览版可从 [GitHub Releases](https://github.com/gatesenman/zhizang/releases) 下载，发布页提供 SHA-256 校验文件。
 
 完整命令与平台要求见 [README](../README.md#从源码运行)。仅本地桌面无需后端、.env、注册或软件签名密钥。
 

@@ -13,11 +13,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            target: --linux zip
+            target: --linux zip --x64
           - os: windows-2022
-            target: --win nsis --x64
+            target: --win nsis portable --x64
           - os: macos-latest
-            target: --mac dmg
+            target: --mac dmg --arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +47,19 @@ jobs:
       - name: Smoke packaged Windows Electron and persistent native SQLite
         if: runner.os == 'Windows'
         run: node scripts/smoke-windows-package.mjs
+
+      - name: Verify macOS disk image and app architecture
+        if: runner.os == 'macOS'
+        run: |
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          dmg="apps/desktop/release/ZhiCang-$version-arm64.dmg"
+          hdiutil verify "$dmg"
+          mount_dir=$(mktemp -d)
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount_dir"
+          trap 'hdiutil detach "$mount_dir"; rmdir "$mount_dir"' EXIT
+          app="$mount_dir/ZhiCang.app"
+          test "$(lipo -archs "$app/Contents/MacOS/ZhiCang")" = arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"
 
       - name: Upload installers
         uses: actions/upload-artifact@v4

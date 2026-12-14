@@ -1,7 +1,7 @@
 import SyncAccountSettings from './SyncAccountSettings';
 import { cleanIpcError } from '../util';
 import React, { useEffect, useState } from 'react';
-import { Modal, Form, Select, Input, Switch, Slider, InputNumber, Button, Typography, App as AntApp, Tabs, Alert, Space } from 'antd';
+import { Modal, Form, Select, Input, Switch, Slider, InputNumber, Button, Typography, App as AntApp, Tabs, Alert, Space, Spin } from 'antd';
 import { LLM_PRESETS, EMBEDDING_PRESETS } from '@zhicang/shared/types';
 import type { LlmConfig, EmbeddingConfig } from '@zhicang/shared/types';
 import { useI18n, translate, getLang, type Lang } from '../i18n';
@@ -29,25 +29,41 @@ export default function SettingsModal({ open, onClose }: { open: boolean; onClos
   const [updateUrl, setUpdateUrl] = useState('');
   const [available, setAvailable] = useState(false);
   const [checking, setChecking] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
-    if (open) {
-      window.api.settings.getLlm().then(setCfg);
-      window.api.bridge.status().then((s) => {
-        setBridgeEnabled(s.enabled);
-        setBridgeState(s.error || (s.running ? '桥接正在运行' : '桥接未运行'));
-        setBridgePort(s.port);
-        setBridgeToken(s.token || '');
-      });
-      window.api.graph.getConfig().then(setEmb);
-      window.api.sync.getConfig().then(setAutoSync);
-      window.api.app.version().then(setAppVersion);
-      window.api.app.dataPath().then(setDataPath);
-      window.api.sync.status().then((s) => setSyncError(s.lastError));
-      window.api.settings.get('update_enabled').then((v) => setUpdateEnabled(v === '1'));
-      window.api.settings.get('update_url').then((v) => setUpdateUrl(v || ''));
-    }
-  }, [open]);
+    if (!open) return;
+    let cancelled = false;
+    setLoadError('');
+    setCfg(null);
+    void Promise.all([
+      window.api.settings.getLlm(),
+      window.api.bridge.status(),
+      window.api.graph.getConfig(),
+      window.api.sync.getConfig(),
+      window.api.app.version(),
+      window.api.app.dataPath(),
+      window.api.sync.status(),
+      window.api.settings.get('update_enabled'),
+      window.api.settings.get('update_url'),
+    ]).then(([llm, bridge, embedding, sync, version, path, syncStatus, updates, url]) => {
+      if (cancelled) return;
+      setCfg(llm);
+      setBridgeEnabled(bridge.enabled);
+      setBridgeState(bridge.error || (bridge.running ? '桥接正在运行' : '桥接未运行'));
+      setBridgePort(bridge.port);
+      setBridgeToken(bridge.token || '');
+      setEmb(embedding);
+      setAutoSync(sync);
+      setAppVersion(version);
+      setDataPath(path);
+      setSyncError(syncStatus.lastError);
+      setUpdateEnabled(updates === '1');
+      setUpdateUrl(url || '');
+    }).catch((error) => { if (!cancelled) setLoadError(cleanIpcError(error)); });
+    return () => { cancelled = true; };
+  }, [open, loadAttempt]);
 
   // 订阅主进程推送的更新状态
   useEffect(() => {
@@ -94,7 +110,7 @@ export default function SettingsModal({ open, onClose }: { open: boolean; onClos
   };
 
   const save = async (): Promise<void> => {
-    if (!cfg) return;
+    if (!cfg || saving) return;
     // 启用 AI 时校验自定义 KEY 配置完整性
     if (cfg.enabled) {
       if (!cfg.baseUrl?.trim() || !cfg.apiKey?.trim() || !cfg.model?.trim()) {
@@ -322,13 +338,22 @@ export default function SettingsModal({ open, onClose }: { open: boolean; onClos
       onCancel={onClose}
       onOk={save}
       confirmLoading={saving}
+      closable={!saving}
+      keyboard={!saving}
+      maskClosable={false}
+      okButtonProps={{ disabled: !cfg }}
+      cancelButtonProps={{ disabled: saving }}
       okText={t('common.save')}
       cancelText={t('common.cancel')}
       width={600}
       styles={{ body: { paddingTop: 0 } }}
     >
-      {cfg && (
+      {loadError ? (
+        <Alert type="error" showIcon message={lang === 'zh' ? '设置加载失败' : 'Unable to load settings'} description={loadError} action={<Button onClick={() => setLoadAttempt((n) => n + 1)}>{t('preview.retry')}</Button>} />
+      ) : cfg ? (
         <Tabs items={tabItems} size="small" style={{ marginTop: -8 }} />
+      ) : (
+        <div role="status" style={{ textAlign: 'center', padding: 24 }}><Spin /> {lang === 'zh' ? '正在读取设置…' : 'Loading settings…'}</div>
       )}
     </Modal>
   );

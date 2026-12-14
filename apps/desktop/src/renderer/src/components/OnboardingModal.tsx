@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Modal, Card, Button, Space, Typography, App as AntApp, Steps, Alert, Checkbox } from 'antd';
+import React, { useEffect, useRef, useState } from 'react';
+import { Modal, Button, Space, Typography, App as AntApp, Steps, Alert, Checkbox } from 'antd';
 import {
   ImportOutlined,
   CodeOutlined,
@@ -13,6 +13,7 @@ import {
 import { CATEGORY_ROLE_PRESETS } from '@zhicang/shared/types';
 import { useStore } from '../store';
 import { useI18n } from '../i18n';
+import { cleanIpcError } from '../util';
 
 const { Text } = Typography;
 
@@ -38,37 +39,58 @@ export default function OnboardingModal({
   const { t } = useI18n();
   const loadCategories = useStore((s) => s.loadCategories);
   const [step, setStep] = useState(0);
-  const [configure, setConfigure] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [configure, setConfigure] = useState(false);
+  const [action, setAction] = useState<'preset' | 'import' | 'finish' | null>(null);
+  const primary = useRef<HTMLButtonElement>(null);
+  const busy = action !== null;
+
+  useEffect(() => {
+    if (step > 0) primary.current?.focus();
+  }, [step]);
 
   const finish = async (): Promise<void> => {
-    await window.api.settings.set('onboarded', '1');
-    await loadCategories();
-    onClose();
-    if (configure) onConfigure?.();
+    if (busy) return;
+    setAction('finish');
+    try {
+      await window.api.settings.set('onboarded', '1');
+      onClose();
+      if (configure) onConfigure?.();
+    } catch (error) {
+      message.error(cleanIpcError(error));
+    } finally {
+      setAction(null);
+    }
   };
 
   const pickRole = async (roleId: string, label: string): Promise<void> => {
-    setBusy(true);
+    if (busy) return;
+    setAction('preset');
     try {
       const r: { created: number } = await window.api.categories.seedPreset(roleId);
       message.success(t('onboarding.genFor', { label, n: r?.created ?? 0 }));
-      await loadCategories(); setStep(1);
+      await loadCategories();
+      setStep(1);
+    } catch (error) {
+      message.error(cleanIpcError(error));
     } finally {
-      setBusy(false);
+      setAction(null);
     }
   };
 
   const importYaml = async (): Promise<void> => {
-    setBusy(true);
+    if (busy) return;
+    setAction('import');
     try {
       const r: { created: number } | null = await window.api.io.importYaml();
       if (r) {
         message.success(t('onboarding.yamlImported', { n: r.created }));
-        await loadCategories(); setStep(1);
+        await loadCategories();
+        setStep(1);
       }
+    } catch (error) {
+      message.error(cleanIpcError(error));
     } finally {
-      setBusy(false);
+      setAction(null);
     }
   };
 
@@ -79,38 +101,40 @@ export default function OnboardingModal({
       width={760}
       maskClosable={false}
       closable={false}
-      footer={<Space>{step > 0 && <Button disabled={busy} onClick={() => setStep(step - 1)}>上一步</Button>}{step === 0 && <Button icon={<ImportOutlined />} loading={busy} onClick={importYaml}>{t('onboarding.importYamlTree')}</Button>}<Button type="primary" disabled={busy} onClick={() => step < 2 ? setStep(step + 1) : void finish()}>{step === 2 ? '完成并开始使用' : step === 0 ? '暂不选择，下一步' : '下一步'}</Button></Space>}
+      keyboard={false}
+      afterOpenChange={(visible) => { if (visible) primary.current?.focus(); }}
+      footer={
+        <Space wrap>
+          {step > 0 && <Button disabled={busy} onClick={() => setStep(step - 1)}>上一步</Button>}
+          {step === 0 && <Button icon={<ImportOutlined />} disabled={busy} loading={action === 'import'} onClick={importYaml}>{t('onboarding.importYamlTree')}</Button>}
+          <Button ref={primary} type="primary" disabled={busy} loading={action === 'finish'} onClick={() => step < 2 ? setStep(step + 1) : void finish()}>
+            {step === 2 ? '完成并开始使用' : step === 0 ? '暂不选择，下一步' : '下一步'}
+          </Button>
+        </Space>
+      }
     >
       <Steps size="small" current={step} items={[{ title: '分类目录' }, { title: '可选服务' }, { title: '开始使用' }]} style={{ marginBottom: 20 }} />
       {step === 0 && <><Alert type="info" showIcon message="免费开源，本地收藏无需账号或 API Key" description="收藏、搜索、标签、离线阅读、完整备份都在本机运行；外部 AI 需自行配置 Key，第三方可能收费；同步可选择自托管服务。" style={{ marginBottom: 12 }} />
       <Text type="secondary">
         {t('onboarding.desc')}
       </Text>
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(3, 1fr)',
-          gap: 12,
-          marginTop: 16,
-        }}
-      >
+      <div className="zc-onboarding-presets">
         {CATEGORY_ROLE_PRESETS.map((p) => (
-          <Card
+          <button
             key={p.id}
-            hoverable
-            size="small"
-            onClick={() => !busy && void pickRole(p.id, p.label)}
-            style={{ cursor: busy ? 'not-allowed' : 'pointer' }}
-            styles={{ body: { padding: 14 } }}
+            type="button"
+            className="zc-onboarding-preset"
+            disabled={busy}
+            onClick={() => void pickRole(p.id, p.label)}
           >
-            <div style={{ fontSize: 26, lineHeight: 1, color: '#6366f1' }}>
+            <span className="zc-onboarding-preset-icon" aria-hidden="true">
               {ROLE_ICONS[p.icon] ?? <FolderOutlined />}
-            </div>
-            <div style={{ fontWeight: 600, marginTop: 8 }}>{p.label}</div>
+            </span>
+            <strong>{p.label}</strong>
             <Text type="secondary" style={{ fontSize: 12 }}>
               {p.desc}
             </Text>
-          </Card>
+          </button>
         ))}
       </div></>}
       {step === 1 && <Space direction="vertical" size={16} style={{ width: '100%' }}>

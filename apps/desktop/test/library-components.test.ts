@@ -64,3 +64,15 @@ test('收藏行和复选框有标题名称，长标签保留全文title', () => 
   assert.match(html, /aria-label="选择收藏：长标题收藏"/);
   assert.match(html, /title="非常长的中文标签"/);
 });
+
+test('列表和卡片提供常驻菜单，回收站仅提供适用的快速操作', () => {
+  const b = { id: 1, title: '可恢复收藏', url: 'https://example.test/a', tags: [], createdAt: Date.now(), readState: 'unread', description: '' };
+  for (const view of ['list', 'card']) {
+    state = { ...initial, nav: { type: 'trash' }, view, total: 1, bookmarks: [b] };
+    const html = render(BookmarkPanel);
+    assert.match(html, /<button[^>]*class="zc-bookmark-title/);
+    assert.match(html, /aria-label="更多收藏操作"/);
+    assert.match(html, /aria-label="恢复"/);
+    assert.doesNotMatch(html, /aria-label="(?:星标|置顶|浏览器打开)"/);
+  }
+});
