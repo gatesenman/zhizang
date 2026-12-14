@@ -22,6 +22,7 @@ export default function PasteImportModal({
   const urls = useMemo(() => extractUrls(text), [text]);
 
   const submit = async (): Promise<void> => {
+    if (loading) return;
     if (!urls.length) {
       message.warning(t('paste.noLinks'));
       return;
@@ -45,9 +46,13 @@ export default function PasteImportModal({
       title={t('paste.title')}
       open={open}
       onCancel={onClose}
+      maskClosable={false}
+      closable={!loading}
+      keyboard={!loading}
       onOk={submit}
       okText={t('paste.importN', { n: urls.length })}
       okButtonProps={{ disabled: !urls.length, loading }}
+      cancelButtonProps={{ disabled: loading }}
       cancelText={t('common.cancel')}
       width={560}
     >
@@ -55,6 +60,8 @@ export default function PasteImportModal({
         {t('paste.hint')}
       </Typography.Paragraph>
       <Input.TextArea
+        aria-label={t('paste.placeholder')}
+        disabled={loading}
         value={text}
         onChange={(e) => setText(e.target.value)}
         placeholder={t('paste.placeholder')}

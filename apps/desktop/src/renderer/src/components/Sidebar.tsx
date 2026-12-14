@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
-import { Typography, Tag as AntTag, Modal, Input, Dropdown, Tooltip, App as AntApp } from 'antd';
+import React, { useMemo, useRef, useState } from 'react';
+import { Typography, Modal, Input, Dropdown, Tooltip, App as AntApp } from 'antd';
+import type { DropdownProps, InputRef } from 'antd';
 import {
   FolderOutlined,
   StarOutlined,
@@ -18,7 +19,7 @@ import {
 } from '@ant-design/icons';
 import { useStore, type NavKey } from '../store';
 import type { Category } from '@zhicang/shared';
-import { tagColor } from '../util';
+import { cleanIpcError, tagColor } from '../util';
 import { useI18n } from '../i18n';
 
 const DND_MIME = 'application/zhicang-ids';
@@ -61,13 +62,8 @@ function NavItem({
   const acceptsDrop = !!onDrop || !!onCategoryDrop;
   return (
     <div
-      role="button"
-      tabIndex={0}
-      aria-pressed={active}
-      onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onClick(); } }}
       className={`zc-nav-item ${active ? 'active' : ''} ${over ? 'dragover' : ''}`}
       style={indent ? { paddingLeft: 8 + indent * 14 } : undefined}
-      onClick={onClick}
       draggable={draggable}
       onDragStart={onDragStartItem}
       onDragOver={acceptsDrop ? (e) => { e.preventDefault(); setOver(true); } : undefined}
@@ -89,10 +85,12 @@ function NavItem({
       }
     >
       {leading != null && <span className="zc-nav-caret">{leading}</span>}
-      <span className="zc-nav-icon">{icon}</span>
-      <span className="zc-nav-label">{label}</span>
+      <button type="button" className="zc-nav-link" aria-current={active ? 'page' : undefined} onClick={onClick}>
+        <span className="zc-nav-icon" aria-hidden="true">{icon}</span>
+        <span className="zc-nav-label">{label}</span>
+        {count != null && count > 0 && <span className="zc-nav-count">{count}</span>}
+      </button>
       {extra}
-      {count != null && count > 0 && <span className="zc-nav-count">{count}</span>}
     </div>
   );
 }
@@ -131,7 +129,7 @@ function CatGap({ indent, onDropCategory }: { indent: number; onDropCategory: (d
 
 export default function Sidebar(): React.ReactElement {
   const { message, modal } = AntApp.useApp();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const categories = useStore((s) => s.categories);
   const categoryCounts = useStore((s) => s.categoryCounts);
   const tags = useStore((s) => s.tags);
@@ -145,8 +143,22 @@ export default function Sidebar(): React.ReactElement {
   const loadCategories = useStore((s) => s.loadCategories);
   const loadSmartFolders = useStore((s) => s.loadSmartFolders);
 
-  const [adding, setAdding] = useState(false);
+  const [categoryPrompt, setCategoryPrompt] = useState<
+    { kind: 'top' | 'sibling'; parentId: number | null }
+    | { kind: 'child'; parentId: number; parentName: string }
+    | { kind: 'rename'; id: number }
+    | null
+  >(null);
   const [name, setName] = useState('');
+  const categoryInput = useRef<InputRef>(null);
+  const [savingCategory, setSavingCategory] = useState(false);
+  const categoryPromptTitle = categoryPrompt?.kind === 'child'
+    ? t('sidebar.subUnder', { name: categoryPrompt.parentName })
+    : categoryPrompt?.kind === 'sibling' ? t('sidebar.siblingTitle')
+      : categoryPrompt?.kind === 'rename' ? t('sidebar.renameCategory') : t('sidebar.newCategory');
+  const categoryPlaceholder = categoryPrompt?.kind === 'child'
+    ? t('sidebar.subNamePlaceholder')
+    : categoryPrompt?.kind === 'sibling' ? t('sidebar.siblingNamePlaceholder') : t('sidebar.categoryNamePlaceholder');
   // 父分类默认折叠，仅记录被用户展开的节点，避免侧栏一次铺开过长
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
 
@@ -183,31 +195,39 @@ export default function Sidebar(): React.ReactElement {
     message.success(t('sidebar.moved', { n: ids.length }));
   };
 
-  const createCategory = async (): Promise<void> => {
-    if (!name.trim()) return;
-    await window.api.categories.create(name.trim(), null);
-    setName('');
-    setAdding(false);
-    await loadCategories();
-    message.success(t('sidebar.categoryCreated'));
+  const openCategoryPrompt = (prompt: NonNullable<typeof categoryPrompt>, initialName = ''): void => {
+    setName(initialName);
+    setCategoryPrompt(prompt);
   };
 
-  const addSiblingCategory = (parentId: number | null): void => {
-    let val = '';
-    modal.confirm({
-      title: t('sidebar.siblingTitle'),
-      icon: <PlusOutlined />,
-      content: <Input placeholder={t('sidebar.siblingNamePlaceholder')} onChange={(e) => (val = e.target.value)} />,
-      okText: t('common.create'),
-      cancelText: t('common.cancel'),
-      onOk: async () => {
-        if (val.trim()) {
-          await window.api.categories.create(val.trim(), parentId);
-          await loadCategories();
-          message.success(t('sidebar.siblingCreated'));
+  const saveCategory = async (): Promise<void> => {
+    const trimmedName = name.trim();
+    if (!categoryPrompt || !trimmedName || savingCategory) return;
+    setSavingCategory(true);
+    try {
+      if (categoryPrompt.kind === 'rename') {
+        await window.api.categories.rename(categoryPrompt.id, trimmedName);
+      } else {
+        await window.api.categories.create(trimmedName, categoryPrompt.parentId);
+        if (categoryPrompt.kind === 'child') {
+          const { parentId } = categoryPrompt;
+          setExpanded((m) => ({ ...m, [parentId]: true }));
         }
-      },
-    });
+      }
+      setCategoryPrompt(null);
+      await loadCategories();
+      const confirmation = {
+        top: 'sidebar.categoryCreated',
+        sibling: 'sidebar.siblingCreated',
+        child: 'sidebar.subCreated',
+        rename: 'sidebar.renamed',
+      } as const;
+      message.success(t(confirmation[categoryPrompt.kind]));
+    } catch (error) {
+      message.error(cleanIpcError(error));
+    } finally {
+      setSavingCategory(false);
+    }
   };
 
   // 目标是否落在被拖拽节点的子树内（含自身）——用于禁止把父目录拖进自己的子孙
@@ -237,43 +257,6 @@ export default function Sidebar(): React.ReactElement {
     if (newParentId != null) setExpanded((m) => ({ ...m, [newParentId]: true }));
     await loadCategories();
     message.success(t('sidebar.catMoved'));
-  };
-
-  const addSubCategory = (parentId: number, parentName: string): void => {
-    let val = '';
-    modal.confirm({
-      title: t('sidebar.subUnder', { name: parentName }),
-      icon: <PlusOutlined />,
-      content: <Input placeholder={t('sidebar.subNamePlaceholder')} onChange={(e) => (val = e.target.value)} />,
-      okText: t('common.create'),
-      cancelText: t('common.cancel'),
-      onOk: async () => {
-        if (val.trim()) {
-          await window.api.categories.create(val.trim(), parentId);
-          setExpanded((m) => ({ ...m, [parentId]: true }));
-          await loadCategories();
-          message.success(t('sidebar.subCreated'));
-        }
-      },
-    });
-  };
-
-  const renameCategory = (id: number, old: string): void => {
-    let val = old;
-    modal.confirm({
-      title: t('sidebar.renameCategory'),
-      icon: <EditOutlined />,
-      content: <Input defaultValue={old} onChange={(e) => (val = e.target.value)} />,
-      okText: t('common.save'),
-      cancelText: t('common.cancel'),
-      onOk: async () => {
-        if (val.trim()) {
-          await window.api.categories.rename(id, val.trim());
-          await loadCategories();
-          message.success(t('sidebar.renamed'));
-        }
-      },
-    });
   };
 
   const removeCategory = (id: number, label: string): void => {
@@ -313,36 +296,30 @@ export default function Sidebar(): React.ReactElement {
     const kids = childrenOf.get(c.id) ?? [];
     const hasKids = kids.length > 0;
     const isOpen = !!expanded[c.id];
-    const caret = hasKids ? (
-      isOpen ? <CaretDownOutlined /> : <CaretRightOutlined />
-    ) : (
-      <span style={{ display: 'inline-block', width: 12 }} />
-    );
+    const expandLabel = t(isOpen ? 'sidebar.collapseCategory' : 'sidebar.expandCategory', { name: c.name });
+    const moreLabel = t('sidebar.moreActions', { name: c.name });
     const parentId = c.parentId ?? null;
+    const menu: DropdownProps['menu'] = {
+      items: c.isSystem
+        ? [{ key: 'rename', icon: <EditOutlined />, label: t('sidebar.rename') }]
+        : [
+            { key: 'rename', icon: <EditOutlined />, label: t('sidebar.rename') },
+            { key: 'sub', icon: <PlusOutlined />, label: t('sidebar.newSubCategory') },
+            { key: 'sibling', icon: <PlusOutlined />, label: t('sidebar.newSiblingCategory') },
+            { key: 'delete', icon: <DeleteOutlined />, label: t('common.delete'), danger: true },
+          ],
+      onClick: ({ key }) => {
+        if (key === 'rename') openCategoryPrompt({ kind: 'rename', id: c.id }, c.name);
+        if (key === 'sub') openCategoryPrompt({ kind: 'child', parentId: c.id, parentName: c.name });
+        if (key === 'sibling') openCategoryPrompt({ kind: 'sibling', parentId });
+        if (key === 'delete') removeCategory(c.id, c.name);
+      },
+    };
     return (
       <React.Fragment key={c.id}>
         {/* 拖到此缝隙：与该节点同级，插入到它之前 */}
         <CatGap indent={depth} onDropCategory={(d) => void moveCategoryTo(d, parentId, c.id)} />
-        <Dropdown
-          trigger={['contextMenu']}
-          menu={{
-            items: c.isSystem
-              ? [{ key: 'rename', icon: <EditOutlined />, label: t('sidebar.rename') }]
-              : [
-                  { key: 'rename', icon: <EditOutlined />, label: t('sidebar.rename') },
-                  { key: 'sub', icon: <PlusOutlined />, label: t('sidebar.newSubCategory') },
-                  { key: 'sibling', icon: <PlusOutlined />, label: t('sidebar.newSiblingCategory') },
-                  { key: 'delete', icon: <DeleteOutlined />, label: t('common.delete'), danger: true },
-                ],
-            onClick: ({ key, domEvent }) => {
-              domEvent.stopPropagation();
-              if (key === 'rename') renameCategory(c.id, c.name);
-              if (key === 'sub') addSubCategory(c.id, c.name);
-              if (key === 'sibling') addSiblingCategory(parentId);
-              if (key === 'delete') removeCategory(c.id, c.name);
-            },
-          }}
-        >
+        <Dropdown trigger={['contextMenu']} menu={menu} autoFocus>
           <div>
             <NavItem
               active={nav.type === 'category' && nav.id === c.id}
@@ -352,19 +329,20 @@ export default function Sidebar(): React.ReactElement {
                 e.dataTransfer.setData(CAT_MIME, String(c.id));
                 e.dataTransfer.effectAllowed = 'move';
               }}
-              leading={
-                <span
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (hasKids) toggleExpand(c.id);
-                  }}
-                  style={{ cursor: hasKids ? 'pointer' : 'default', fontSize: 10, color: '#999' }}
-                >
-                  {caret}
-                </span>
-              }
+              leading={hasKids ? (
+                <button type="button" className="zc-nav-icon-button" aria-expanded={isOpen} aria-label={expandLabel} title={expandLabel} onClick={() => toggleExpand(c.id)}>
+                  {isOpen ? <CaretDownOutlined /> : <CaretRightOutlined />}
+                </button>
+              ) : <span />}
               icon={iconFor(c.icon)}
-              label={<span className="zc-truncate" style={{ maxWidth: 110, display: 'inline-block' }}>{c.name}</span>}
+              label={<span title={c.name}>{c.name}</span>}
+              extra={(
+                <Dropdown trigger={['click']} menu={menu} autoFocus>
+                  <button type="button" className="zc-nav-icon-button" aria-haspopup="menu" aria-label={moreLabel} title={moreLabel}>
+                    <MoreOutlined />
+                  </button>
+                </Dropdown>
+              )}
               count={aggregateCount(c.id)}
               onClick={() => setNav({ type: 'category', id: c.id })}
               onDrop={dropMove(c.id)}
@@ -384,15 +362,15 @@ export default function Sidebar(): React.ReactElement {
   };
 
   return (
-    <div className="zc-sider">
+    <nav className="zc-sider" aria-label={lang === 'zh' ? '收藏导航' : 'Bookmark navigation'}>
       <div className="zc-nav-group">
-        <NavItem active={is('inbox')} icon={<InboxOutlined />} label="待整理收件箱" count={categories.filter((c) => c.isSystem).reduce((n, c) => n + (categoryCounts[c.id] ?? 0), 0)} onClick={() => setNav({ type: 'inbox' })} />
+        <NavItem active={is('inbox')} icon={<InboxOutlined />} label={lang === 'zh' ? '待整理收件箱' : 'Inbox'} count={categories.filter((c) => c.isSystem).reduce((n, c) => n + (categoryCounts[c.id] ?? 0), 0)} onClick={() => setNav({ type: 'inbox' })} />
         <NavItem active={is('all')} icon={<AppstoreOutlined />} label={t('sidebar.navAll')} onClick={() => setNav({ type: 'all' })} />
         <NavItem active={is('favorite')} icon={<StarOutlined />} label={t('sidebar.navFavorite')} onClick={() => setNav({ type: 'favorite' })} />
         <NavItem active={is('unread')} icon={<ReadOutlined />} label={t('sidebar.navUnread')} onClick={() => setNav({ type: 'unread' })} />
         <NavItem
           active={is('trash')}
-          icon={<InboxOutlined />}
+          icon={<DeleteOutlined />}
           label={t('sidebar.navTrash')}
           count={trashCnt}
           onClick={() => setNav({ type: 'trash' })}
@@ -403,16 +381,16 @@ export default function Sidebar(): React.ReactElement {
         <span><FolderOutlined /> {t('sidebar.categoriesTitle')}</span>
         <span style={{ display: 'inline-flex', gap: 2 }}>
           {parentIds.length > 0 && (
-            <Tooltip title={anyExpanded ? t('sidebar.collapseAll') : t('sidebar.expandAll')}>
-              {anyExpanded ? (
-                <CaretDownOutlined className="zc-nav-add" onClick={toggleExpandAll} />
-              ) : (
-                <CaretRightOutlined className="zc-nav-add" onClick={toggleExpandAll} />
-              )}
+            <Tooltip title={t(anyExpanded ? 'sidebar.collapseAll' : 'sidebar.expandAll')} trigger={['hover', 'focus']}>
+              <button type="button" className="zc-nav-icon-button" aria-label={t(anyExpanded ? 'sidebar.collapseAll' : 'sidebar.expandAll')} onClick={toggleExpandAll}>
+                {anyExpanded ? <CaretDownOutlined /> : <CaretRightOutlined />}
+              </button>
             </Tooltip>
           )}
-          <Tooltip title={t('sidebar.newTopCategory')}>
-            <PlusOutlined className="zc-nav-add" onClick={() => setAdding(true)} />
+          <Tooltip title={t('sidebar.newTopCategory')} trigger={['hover', 'focus']}>
+            <button type="button" className="zc-nav-icon-button" aria-label={t('sidebar.newTopCategory')} onClick={() => openCategoryPrompt({ kind: 'top', parentId: null })}>
+              <PlusOutlined />
+            </button>
           </Tooltip>
         </span>
       </div>
@@ -438,12 +416,15 @@ export default function Sidebar(): React.ReactElement {
                 extra={
                   <Dropdown
                     trigger={['click']}
+                    autoFocus
                     menu={{
                       items: [{ key: 'del', icon: <DeleteOutlined />, label: t('common.delete'), danger: true }],
-                      onClick: ({ domEvent }) => { domEvent.stopPropagation(); void removeSmart(f.id); },
+                      onClick: () => { void removeSmart(f.id).catch((error) => message.error(cleanIpcError(error))); },
                     }}
                   >
-                    <MoreOutlined className="zc-nav-more" onClick={(e) => e.stopPropagation()} />
+                    <button type="button" className="zc-nav-icon-button" aria-haspopup="menu" aria-label={t('sidebar.moreActions', { name: f.name })} title={t('sidebar.moreActions', { name: f.name })}>
+                      <MoreOutlined />
+                    </button>
                   </Dropdown>
                 }
               />
@@ -464,29 +445,46 @@ export default function Sidebar(): React.ReactElement {
         {tags.map((tg) => {
           const checked = activeTags.includes(tg.name);
           return (
-            <AntTag.CheckableTag
+            <button
               key={tg.id}
-              checked={checked}
-              onChange={() => toggleTagFilter(tg.name)}
-              style={checked ? { background: tagColor(tg.name), borderColor: tagColor(tg.name) } : { borderColor: tagColor(tg.name), color: tagColor(tg.name) }}
+              type="button"
+              className="zc-tag-filter"
+              aria-pressed={checked}
+              onClick={() => toggleTagFilter(tg.name)}
+              style={{ borderColor: checked ? undefined : tagColor(tg.name) }}
             >
               {tg.name}
               {tagCounts[tg.name] ? ` (${tagCounts[tg.name]})` : ''}
-            </AntTag.CheckableTag>
+            </button>
           );
         })}
       </div>
 
       <Modal
-        title={t('sidebar.newCategory')}
-        open={adding}
-        onOk={createCategory}
-        onCancel={() => setAdding(false)}
-        okText={t('common.create')}
+        title={categoryPromptTitle}
+        open={categoryPrompt !== null}
+        onOk={() => void saveCategory()}
+        onCancel={() => setCategoryPrompt(null)}
+        afterOpenChange={(visible) => { if (visible) categoryInput.current?.focus(); }}
+        confirmLoading={savingCategory}
+        closable={!savingCategory}
+        keyboard={!savingCategory}
+        maskClosable={false}
+        cancelButtonProps={{ disabled: savingCategory }}
+        okButtonProps={{ disabled: !name.trim() }}
+        okText={t(categoryPrompt?.kind === 'rename' ? 'common.save' : 'common.create')}
         cancelText={t('common.cancel')}
       >
-        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('sidebar.categoryNamePlaceholder')} onPressEnter={createCategory} />
+        <Input
+          ref={categoryInput}
+          aria-label={categoryPlaceholder}
+          value={name}
+          disabled={savingCategory}
+          onChange={(e) => setName(e.target.value)}
+          placeholder={categoryPlaceholder}
+          onPressEnter={(e) => { if (!e.nativeEvent.isComposing) void saveCategory(); }}
+        />
       </Modal>
-    </div>
+    </nav>
   );
 }

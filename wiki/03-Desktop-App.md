@@ -76,7 +76,7 @@ apps/desktop/src/
 - 角色模板定义在 `@zhicang/shared` 的 `CATEGORY_ROLE_PRESETS`（`RolePreset[]`，每个含 `id/label/desc/icon` 与 `CategoryNode[]` 树）：程序员/开发者、产品经理、UI/UX 设计师、测试工程师、方案顾问/售前、通用。`icon` 为字体图标标识（`code/product/design/experiment/solution/appstore`），由 `OnboardingModal` 映射到 Ant Design Icons 渲染（不使用 emoji）。
 - 选角色 → `window.api.categories.seedPreset(roleId)` → 主进程 `seedRolePreset()` 调 `applyCategoryTree()` 递归落地（保留 parent_id 层级），返回 `{ created }`。
 - 也可「导入 YAML 分类树」（复用 `io.importYaml`，已支持嵌套 children 保留层级）或「暂不，自己新建」。
-- 完成后写入 `settings.onboarded='1'`，重启不再弹出；导入导出菜单亦有「按角色生成分类目录」入口可随时再次打开。
+- 模板可用 Tab 和 Enter 选择，首启期间焦点留在引导内。完成后写入 `settings.onboarded='1'`，默认直接进入收藏库，也可以勾选完成后打开设置。
 
 ## 渲染层组件
 
@@ -111,6 +111,14 @@ apps/desktop/src/
 `store.ts` 使用 zustand 维护：当前导航（`nav`）、查询条件、视图模式（list/card）、多选集合、分类/标签缓存、分页等。组件读取派生状态、调用 `window.api` 后刷新。
 
 > 注意（历史教训）：右键菜单项构造必须是**纯函数**（`contextMenuItems(b, categories, isTrash)`），不能在列表 `.map()` 内调用 React hook，否则收藏数量变化会触发「Rendered more hooks」崩溃。详见 [wiki/10](./10-Build-And-Release.md) 的踩坑记录。
+
+### 按钮、键盘与弹窗
+
+- 桌面端通过 Ant Design 的主题配置响应系统减少动态效果设置，应用自身的过渡在对应控件上单独关闭。首次引导期间工作区暂停交互；新增收藏、设置等全局弹窗关闭后，焦点回到原触发控件或搜索框。
+- 收藏行和卡片保留右键菜单，并提供常驻的「更多收藏操作」。分类也可通过行末菜单管理，分类展开、标签筛选和清除筛选条件都支持键盘。
+- 新增收藏打开后聚焦网址框，可直接粘贴。新建顶级、子级、同级分类及重命名均可用回车提交。移动菜单统一提供一个「未分类」目标，移入后可在待整理收件箱找到收藏。
+- 详情区提供编辑、复制网页链接和外部打开。回收站显示恢复、永久删除等适用操作，回收站详情可直接恢复。
+- 命令面板支持方向键和回车选择。图谱按可见容器尺寸绘制并自动适配节点，检索提供可聚焦的命中列表。图谱、统计和收藏助手均可定位到对应收藏。清空图谱向量前需要确认，设置与统计加载失败时可重试。
 
 ## 本地桥接服务
 

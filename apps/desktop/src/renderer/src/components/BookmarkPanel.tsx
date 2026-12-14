@@ -2,7 +2,7 @@ import { filterChips } from '../workflow';
 import { libraryEmptyState } from '../library-presentation';
 import React from 'react';
 import { Tag, Typography, Dropdown, Pagination, Tooltip, Checkbox, Skeleton, Alert, Button } from 'antd';
-import type { MenuProps } from 'antd';
+import type { DropdownProps, MenuProps } from 'antd';
 import {
   ReloadOutlined,
   DeleteOutlined,
@@ -19,11 +19,12 @@ import {
   CheckCircleTwoTone,
   PlusOutlined,
   ArrowRightOutlined,
+  MoreOutlined,
 } from '@ant-design/icons';
 import { App as AntApp } from 'antd';
-import type { Bookmark } from '@zhicang/shared';
+import type { Bookmark, Category } from '@zhicang/shared';
 import { useStore, PAGE_SIZE } from '../store';
-import { tagColor, domainOf, relativeTime, faviconCandidates } from '../util';
+import { tagColor, domainOf, relativeTime, faviconCandidates, cleanIpcError } from '../util';
 import { useI18n, type Translate } from '../i18n';
 
 function Favicon({ b, size = 18 }: { b: Bookmark; size?: number }): React.ReactElement {
@@ -54,7 +55,7 @@ function Favicon({ b, size = 18 }: { b: Bookmark; size?: number }): React.ReactE
 
 function contextMenuItems(
   b: Bookmark,
-  categories: { id: number; name: string }[],
+  categories: Category[],
   isTrash: boolean,
   t: Translate,
 ): MenuProps['items'] {
@@ -88,7 +89,7 @@ function contextMenuItems(
       label: t('bookmark.moveTo'),
       children: [
         { key: 'move:0', label: t('bookmark.uncategorized') },
-        ...categories.map((c) => ({ key: `move:${c.id}`, label: c.name })),
+        ...categories.filter((c) => !c.isSystem).map((c) => ({ key: `move:${c.id}`, label: c.name })),
       ],
     },
     { key: 'snapshot', icon: <SaveOutlined />, label: t('bookmark.saveSnapshot') },
@@ -105,7 +106,7 @@ function useItemActions(): (key: string, b: Bookmark) => Promise<void> {
   const store = useStore;
   return async (key, b) => {
     const s = store.getState();
-    if (key === 'open') window.api.openExternal(b.url);
+    if (key === 'open') await window.api.openExternal(b.url);
     else if (key === 'star') await s.toggleFavorite(b);
     else if (key === 'pin') await s.togglePin(b);
     else if (key === 'read') await s.toggleRead(b);
@@ -130,9 +131,7 @@ function useItemActions(): (key: string, b: Bookmark) => Promise<void> {
           : t('bookmark.linkOk'),
       );
     } else if (key === 'restore') {
-      await window.api.bookmarks.restore([b.id]);
-      await s.select(null);
-      await Promise.all([s.loadBookmarks(), s.refreshSidebarCounts()]);
+      await s.restoreBookmarks([b.id]);
       message.success(t('bookmark.restored'));
     } else if (key === 'delete') {
       if (s.nav.type === 'trash') {
@@ -140,10 +139,15 @@ function useItemActions(): (key: string, b: Bookmark) => Promise<void> {
           title: t('bookmark.deleteForever'), content: b.title, okText: t('bookmark.deleteForever'),
           okButtonProps: { danger: true }, cancelText: t('common.cancel'),
           onOk: async () => {
-            await window.api.bookmarks.purge([b.id]);
-            await s.select(null);
-            await Promise.all([s.loadBookmarks(), s.refreshSidebarCounts()]);
-            message.success(t('bookmark.deletedForever'));
+            try {
+              await window.api.bookmarks.purge([b.id]);
+              await s.select(null);
+              await Promise.all([s.loadBookmarks(), s.refreshSidebarCounts()]);
+              message.success(t('bookmark.deletedForever'));
+            } catch (error) {
+              message.error(cleanIpcError(error));
+              throw error;
+            }
           },
         });
         return;
@@ -162,7 +166,6 @@ function useItemActions(): (key: string, b: Bookmark) => Promise<void> {
         });
         return;
       }
-      message.success(t('bookmark.movedToTrash'));
     } else if (key.startsWith('move:')) {
       const cid = Number(key.slice(5)) || null;
       await window.api.bookmarks.move([b.id], cid);
@@ -172,27 +175,36 @@ function useItemActions(): (key: string, b: Bookmark) => Promise<void> {
   };
 }
 
-function HoverActions({ b }: { b: Bookmark }): React.ReactElement {
-  const run = useItemActions();
+function ItemActions({ b, isTrash, menu, run }: {
+  b: Bookmark;
+  isTrash: boolean;
+  menu: DropdownProps['menu'];
+  run: (key: string) => void;
+}): React.ReactElement {
   const { t } = useI18n();
-  const stop = (e: React.MouseEvent): void => e.stopPropagation();
+  const quickActions = isTrash ? [
+    { key: 'restore', label: t('bookmark.restore'), icon: <UndoOutlined /> },
+  ] : [
+    { key: 'star', label: b.favorite ? t('bookmark.unstar') : t('bookmark.starShort'), icon: b.favorite ? <StarFilled style={{ color: '#c47e00' }} /> : <StarOutlined /> },
+    { key: 'pin', label: b.pinned ? t('bookmark.unpin') : t('bookmark.pin'), icon: b.pinned ? <PushpinFilled style={{ color: '#1677ff' }} /> : <PushpinOutlined /> },
+    { key: 'open', label: t('bookmark.openShort'), icon: <ExportOutlined /> },
+  ];
   return (
-    <div className="zc-card-actions" onClick={stop}>
-      <Tooltip title={b.favorite ? t('bookmark.unstar') : t('bookmark.starShort')}>
-        <button type="button" className="zc-act" aria-label={b.favorite ? t('bookmark.unstar') : t('bookmark.starShort')} onClick={() => void run('star', b)}>
-          {b.favorite ? <StarFilled style={{ color: '#faad14' }} /> : <StarOutlined />}
+    <div className="zc-card-actions" onClick={(e) => e.stopPropagation()}>
+      <div className={isTrash ? 'zc-trash-actions' : 'zc-item-quick-actions'}>
+        {quickActions.map(({ key, label, icon }) => (
+          <Tooltip key={key} title={label} trigger={['hover', 'focus']}>
+            <button type="button" className="zc-act" aria-label={label} onClick={() => run(key)}>
+              {icon}
+            </button>
+          </Tooltip>
+        ))}
+      </div>
+      <Dropdown trigger={['click']} menu={menu} autoFocus>
+        <button type="button" className="zc-act" aria-haspopup="menu" aria-label={t('bookmark.moreActions')} title={t('bookmark.moreActions')}>
+          <MoreOutlined />
         </button>
-      </Tooltip>
-      <Tooltip title={b.pinned ? t('bookmark.unpin') : t('bookmark.pin')}>
-        <button type="button" className="zc-act" aria-label={b.pinned ? t('bookmark.unpin') : t('bookmark.pin')} onClick={() => void run('pin', b)}>
-          {b.pinned ? <PushpinFilled style={{ color: '#1677ff' }} /> : <PushpinOutlined />}
-        </button>
-      </Tooltip>
-      <Tooltip title={t('bookmark.openShort')}>
-        <button type="button" className="zc-act" aria-label={t('bookmark.openShort')} onClick={() => void run('open', b)}>
-          <ExportOutlined />
-        </button>
-      </Tooltip>
+      </Dropdown>
     </div>
   );
 }
@@ -230,12 +242,21 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
   const query = useStore((s) => s.query);
   const setQuery = useStore((s) => s.setQuery);
   const run = useItemActions();
+  const { message } = AntApp.useApp();
   const { t, lang } = useI18n();
   const categories = useStore((s) => s.categories);
   const nav = useStore((s) => s.nav);
   const isTrash = nav.type === 'trash';
-  const ctxItemsFor = (b: Bookmark): MenuProps['items'] =>
-    contextMenuItems(b, categories, isTrash, t);
+  const runAction = (key: string, b: Bookmark): void => {
+    void run(key, b).catch((error) => message.error(cleanIpcError(error)));
+  };
+  const menuFor = (b: Bookmark): DropdownProps['menu'] => ({
+    items: contextMenuItems(b, categories, isTrash, t),
+    onClick: ({ key, domEvent }) => {
+      domEvent.stopPropagation();
+      runAction(key, b);
+    },
+  });
 
   const onItemClick = (e: React.MouseEvent, b: Bookmark): void => {
     if (e.ctrlKey || e.metaKey) {
@@ -243,8 +264,8 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
       return;
     }
     onOpenPreview?.();
-    select(b.id);
-    void visit(b.id);
+    void select(b.id).catch((error) => message.error(cleanIpcError(error)));
+    if (!isTrash) void visit(b.id).catch((error) => message.error(cleanIpcError(error)));
   };
 
   const onDragStart = (e: React.DragEvent, b: Bookmark): void => {
@@ -304,22 +325,19 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
         <div className="zc-grid">
           {bookmarks.map((b) => {
             const picked = selectedIds.includes(b.id);
+            const menu = menuFor(b);
             return (
               <Dropdown
                 key={b.id}
                 trigger={['contextMenu']}
-                menu={{ items: ctxItemsFor(b), onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); void run(key, b); } }}
+                menu={menu}
               >
                 <div
                   className={`zc-card zc-card-grid ${selectedId === b.id ? 'selected' : ''} ${picked ? 'picked' : ''}`}
                   data-bookmark-id={b.id}
-                  aria-label={b.title || b.url}
                   draggable
                   onDragStart={(e) => onDragStart(e, b)}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onOpenPreview?.(); void select(b.id); void visit(b.id); } }}
-              onClick={(e) => onItemClick(e, b)}
+                  onClick={(e) => onItemClick(e, b)}
                 >
                   <div className="zc-card-cover">
                     {b.image ? (
@@ -338,7 +356,7 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
                     />
                     {b.pinned && <PushpinFilled className="zc-card-pin" />}
                     {b.favorite && <StarFilled className="zc-card-star" />}
-                    <HoverActions b={b} />
+                    <ItemActions b={b} isTrash={isTrash} menu={menu} run={(key) => runAction(key, b)} />
                   </div>
                   <div style={{ padding: 10 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -351,9 +369,9 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
                       )}
                       {b.readState === 'unread' && <span className="zc-unread-dot" />}
                     </div>
-                    <Typography.Text strong title={b.title || b.url} className="zc-truncate" style={{ display: 'block', marginTop: 6 }}>
+                    <button type="button" title={b.title || b.url} className="zc-bookmark-title zc-truncate" style={{ fontWeight: 600, marginTop: 6 }}>
                       {b.title || b.url}
-                    </Typography.Text>
+                    </button>
                     <Typography.Paragraph
                       type="secondary"
                       ellipsis={{ rows: 2 }}
@@ -380,21 +398,18 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
     <div>
       {bookmarks.map((b) => {
         const picked = selectedIds.includes(b.id);
+        const menu = menuFor(b);
         return (
           <Dropdown
             key={b.id}
             trigger={['contextMenu']}
-            menu={{ items: ctxItemsFor(b), onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); void run(key, b); } }}
+            menu={menu}
           >
             <div
               className={`zc-list-item ${selectedId === b.id ? 'selected' : ''} ${picked ? 'picked' : ''}`}
               data-bookmark-id={b.id}
-              aria-label={b.title || b.url}
               draggable
               onDragStart={(e) => onDragStart(e, b)}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onOpenPreview?.(); void select(b.id); void visit(b.id); } }}
               onClick={(e) => onItemClick(e, b)}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -410,9 +425,9 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     {b.pinned && <PushpinFilled style={{ color: '#1677ff', fontSize: 12 }} />}
                     {b.favorite && <StarFilled style={{ color: '#faad14', fontSize: 12 }} />}
-                    <Typography.Text title={b.title || b.url} strong={b.readState === 'unread'} className="zc-truncate" style={{ flex: 1 }}>
+                    <button type="button" title={b.title || b.url} className="zc-bookmark-title zc-truncate" style={{ flex: 1, fontWeight: b.readState === 'unread' ? 600 : undefined }}>
                       {b.title || b.url}
-                    </Typography.Text>
+                    </button>
                     {b.readState === 'unread' && <span className="zc-unread-dot" />}
                   </div>
                   <div className="zc-list-metadata">
@@ -423,7 +438,7 @@ export default function BookmarkPanel({ onAdd, onOpenPreview }: BookmarkPanelPro
                   </div>
                 </div>
                 {b.aiState === 'done' && <CheckCircleTwoTone twoToneColor="#52c41a" title={t('bookmark.aiDone')} />}
-                <HoverActions b={b} />
+                <ItemActions b={b} isTrash={isTrash} menu={menu} run={(key) => runAction(key, b)} />
               </div>
             </div>
           </Dropdown>

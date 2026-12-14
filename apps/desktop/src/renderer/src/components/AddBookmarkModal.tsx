@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Modal, Input, Select, Form, App as AntApp, Typography, Alert, Button, Space } from 'antd';
+import type { InputRef } from 'antd';
 import { normalizeCaptureUrl } from '../workflow';
 import { useStore } from '../store';
 import { cleanIpcError } from '../util';
@@ -16,6 +17,7 @@ export default function AddBookmarkModal({ open, onClose }: { open: boolean; onC
   const [tags, setTags] = useState<string[]>([]);
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const urlInput = useRef<InputRef>(null);
 
   const reset = (): void => {
     setTrashedId(null);
@@ -51,8 +53,13 @@ export default function AddBookmarkModal({ open, onClose }: { open: boolean; onC
     <Modal
       title={t('add.title')}
       open={open}
+      afterOpenChange={(visible) => { if (visible) urlInput.current?.focus(); }}
       onOk={() => void submit()}
       confirmLoading={submitting}
+      maskClosable={false}
+      closable={!submitting}
+      keyboard={!submitting}
+      cancelButtonProps={{ disabled: submitting }}
       onCancel={() => {
         reset();
         onClose();
@@ -64,19 +71,20 @@ export default function AddBookmarkModal({ open, onClose }: { open: boolean; onC
       <Form layout="vertical">
         <Form.Item label={t('add.urlLabel')}>
           <Input
-            autoFocus
+            ref={urlInput}
             value={url}
             onChange={(e) => { setUrl(e.target.value); setTrashedId(null); }}
             placeholder={t('add.urlPlaceholder')}
-            aria-label="网页链接"
+            aria-label={t('add.urlLabel')}
             onPressEnter={(e) => { if (!e.nativeEvent.isComposing) void submit(); }}
           />
         </Form.Item>
         {normalized && <Typography.Paragraph type="secondary" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>将保存：{normalized}</Typography.Paragraph>}
-        <Form.Item label={lang === 'zh' ? '标题（可选）' : 'Title (optional)'}><Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={lang === 'zh' ? '保留你自己的命名，或自动抓取网页标题' : 'Your title, or fetch it automatically'} /></Form.Item>
-        <Form.Item label={lang === 'zh' ? '标签' : 'Tags'}><Select mode="tags" value={tags} onChange={setTags} placeholder={lang === 'zh' ? '输入后回车添加' : 'Type and press Enter'} /></Form.Item>
+        <Form.Item label={lang === 'zh' ? '标题（可选）' : 'Title (optional)'}><Input aria-label={lang === 'zh' ? '标题（可选）' : 'Title (optional)'} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={lang === 'zh' ? '保留你自己的命名，或自动抓取网页标题' : 'Your title, or fetch it automatically'} /></Form.Item>
+        <Form.Item label={lang === 'zh' ? '标签' : 'Tags'}><Select aria-label={lang === 'zh' ? '标签' : 'Tags'} mode="tags" value={tags} onChange={setTags} placeholder={lang === 'zh' ? '输入后回车添加' : 'Type and press Enter'} /></Form.Item>
         <Form.Item label={t('add.categoryLabel')}>
           <Select
+            aria-label={t('add.categoryLabel')}
             value={categoryId ?? undefined}
             onChange={(v) => setCategoryId(v ?? null)}
             allowClear

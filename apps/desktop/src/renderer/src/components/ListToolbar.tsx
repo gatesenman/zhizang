@@ -2,7 +2,8 @@ import dayjs from 'dayjs';
 import { cleanIpcError } from '../util';
 import { createDebounced, filterChips } from '../workflow';
 import React, { useEffect, useMemo, useState } from 'react';
-import { Select, Button, Space, Dropdown, Input, DatePicker, Tag, App as AntApp } from 'antd';
+import { Select, Button, Space, Dropdown, Input, DatePicker, App as AntApp } from 'antd';
+import { CloseOutlined, DownOutlined } from '@ant-design/icons';
 import {
   DeleteOutlined,
   UndoOutlined,
@@ -90,21 +91,24 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
   };
   const promptTag = (): void => {
     let val = '';
-    modal.confirm({
+    const confirmation = modal.confirm({
       title: t('toolbar.tagSelectedTitle'),
-      content: <Input placeholder={t('toolbar.tagNamePlaceholder')} onChange={(e) => (val = e.target.value)} />,
+      content: <Input aria-label={t('toolbar.tagNamePlaceholder')} placeholder={t('toolbar.tagNamePlaceholder')} onChange={(e) => {
+        val = e.target.value;
+        confirmation.update({ okButtonProps: { disabled: !val.trim() } });
+      }} />,
+      okButtonProps: { disabled: true },
       okText: t('toolbar.tagAdd'),
       cancelText: t('common.cancel'),
       onOk: async () => {
-        if (val.trim()) {
-          await checkedAction(() => tagSelected(val.trim()));
-          message.success(t('toolbar.tagged'));
-        }
+        if (!val.trim()) return;
+        await checkedAction(() => tagSelected(val.trim()));
+        message.success(t('toolbar.tagged'));
       },
     });
   };
 
-  const moveItems = categories.map((c) => ({ key: `${c.id}`, label: c.name }));
+  const moveItems = categories.filter((c) => !c.isSystem).map((c) => ({ key: `${c.id}`, label: c.name }));
   moveItems.unshift({ key: '0', label: t('toolbar.uncategorized') });
 
   const description = query.keyword
@@ -132,23 +136,30 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
             <Button disabled={batchBusy} type="text" icon={<UndoOutlined />} onClick={() => void batch(restoreSelected, '已恢复所选收藏')}>
               {t('toolbar.restore')}
             </Button>
-            <Button disabled={batchBusy} type="text" danger icon={<DeleteOutlined />} onClick={() => modal.confirm({ title: t('toolbar.deleteForever'), content: t('toolbar.selectedN', { n }), okButtonProps: { danger: true }, okText: t('toolbar.deleteForever'), cancelText: t('common.cancel'), onOk: () => checkedAction(purgeSelected) })}>
+            <Button disabled={batchBusy} type="text" danger icon={<DeleteOutlined />} onClick={() => modal.confirm({
+              title: t('toolbar.deleteForever'), content: t('toolbar.selectedN', { n }),
+              okButtonProps: { danger: true }, okText: t('toolbar.deleteForever'), cancelText: t('common.cancel'),
+              onOk: async () => {
+                await checkedAction(purgeSelected);
+                message.success(t('bookmark.deletedForever'));
+              },
+            })}>
               {t('toolbar.deleteForever')}
             </Button>
           </Space>
         ) : (
           <Space size={4}>
-            <Dropdown disabled={batchBusy}
+            <Dropdown disabled={batchBusy} trigger={['click']} autoFocus
               menu={{ items: moveItems, onClick: ({ key }) => void batch(() => moveSelected(Number(key) || null), '已移动所选收藏') }}
             >
-              <Button disabled={batchBusy} type="text">
-                {t('toolbar.moveTo')}
+              <Button disabled={batchBusy} type="text" aria-haspopup="menu">
+                {t('toolbar.moveTo')}<DownOutlined aria-hidden="true" />
               </Button>
             </Dropdown>
             <Button disabled={batchBusy} type="text" onClick={promptTag}>
               {t('toolbar.tag')}
             </Button>
-            <Dropdown disabled={batchBusy} menu={{ items: [
+            <Dropdown disabled={batchBusy} trigger={['click']} autoFocus menu={{ items: [
               { key: 'star', label: t('toolbar.star') },
               { key: 'read', label: t('toolbar.markRead') },
               { key: 'reenrich', label: t('toolbar.reenrich') },
@@ -163,7 +174,7 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
                 setBatchBusy(true);
                 void trashSelected().then(() => offerUndo(lang === 'zh' ? '已移入回收站' : 'Moved to trash')).catch((e) => message.error('操作未完成或刷新失败：' + cleanIpcError(e))).finally(() => setBatchBusy(false));
               }
-            } }}><Button type="text" icon={<MoreOutlined />} aria-label={lang === 'zh' ? '更多批量操作' : 'More batch actions'} /></Dropdown>
+            } }}><Button type="text" icon={<MoreOutlined />} aria-haspopup="menu" aria-label={lang === 'zh' ? '更多批量操作' : 'More batch actions'} title={lang === 'zh' ? '更多批量操作' : 'More batch actions'} /></Dropdown>
           </Space>
         )}
         <Button aria-label={lang === 'zh' ? '退出批量选择' : 'Cancel selection'} disabled={batchBusy} type="text" onClick={clearSelection}>{lang === 'zh' ? '取消' : 'Cancel'}</Button>
@@ -201,7 +212,11 @@ export default function ListToolbar({ onPaste, onShowPreview }: ListToolbarProps
 
       {chips.length > 0 && (
         <div className="zc-filter-summary" aria-label={lang === 'zh' ? '当前搜索与筛选条件' : 'Active filters'}>
-          {chips.map((chip) => <Tag key={chip.key} closable onClose={(e) => { e.preventDefault(); void setQuery(chip.clear); }}>{chip.label}</Tag>)}
+          {chips.map((chip) => (
+            <button key={chip.key} type="button" className="zc-clear-chip" aria-label={lang === 'zh' ? `移除筛选 ${chip.label}` : `Remove filter ${chip.label}`} onClick={() => void setQuery(chip.clear)}>
+              {chip.label}<CloseOutlined aria-hidden="true" />
+            </button>
+          ))}
           <Button size="small" type="link" onClick={() => void clearFilters()}>{lang === 'zh' ? '清除条件' : 'Clear filters'}</Button>
           {total > 0 && nav.type !== 'all' && <Button size="small" type="link" onClick={() => void searchAll()}>{lang === 'zh' ? '搜索全部收藏' : 'Search all bookmarks'}</Button>}
         </div>

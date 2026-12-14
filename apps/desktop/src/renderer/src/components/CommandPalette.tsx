@@ -1,20 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Modal, Input } from 'antd';
+import { Modal, Input, App as AntApp } from 'antd';
 import {
   SearchOutlined,
   PlusOutlined,
   AppstoreOutlined,
   StarOutlined,
   ReadOutlined,
-  InboxOutlined,
+  DeleteOutlined,
+  UnorderedListOutlined,
   BulbOutlined,
   SettingOutlined,
   SyncOutlined,
   BarChartOutlined,
-  ExportOutlined,
+  BookOutlined,
 } from '@ant-design/icons';
 import { useStore } from '../store';
-import { domainOf } from '../util';
+import { cleanIpcError, domainOf } from '../util';
 import { useI18n } from '../i18n';
 
 interface Cmd {
@@ -22,7 +23,7 @@ interface Cmd {
   icon: React.ReactNode;
   label: string;
   hint?: string;
-  run: () => void;
+  run: () => unknown;
 }
 
 export default function CommandPalette({
@@ -31,17 +32,20 @@ export default function CommandPalette({
   onAdd,
   onSettings,
   onStats,
+  onOpenPreview,
 }: {
   open: boolean;
   onClose: () => void;
   onAdd: () => void;
   onSettings: () => void;
   onStats: () => void;
+  onOpenPreview: () => void;
 }): React.ReactElement {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const { message } = AntApp.useApp();
   const [q, setQ] = useState('');
   const [active, setActive] = useState(0);
-  const inputRef = useRef<any>(null);
+  const inputRef = useRef<React.ComponentRef<typeof Input>>(null);
   const setNav = useStore((s) => s.setNav);
   const setView = useStore((s) => s.setView);
   const toggleDark = useStore((s) => s.toggleDark);
@@ -51,25 +55,17 @@ export default function CommandPalette({
   const select = useStore((s) => s.select);
   const visit = useStore((s) => s.visit);
 
-  useEffect(() => {
-    if (open) {
-      setQ('');
-      setActive(0);
-      setTimeout(() => inputRef.current?.focus(), 50);
-    }
-  }, [open]);
-
   const actions: Cmd[] = useMemo(
     () => [
       { key: 'add', icon: <PlusOutlined />, label: t('cmd.add'), hint: 'Ctrl+N', run: onAdd },
       { key: 'all', icon: <AppstoreOutlined />, label: t('cmd.goAll'), run: () => setNav({ type: 'all' }) },
       { key: 'fav', icon: <StarOutlined />, label: t('cmd.goFav'), run: () => setNav({ type: 'favorite' }) },
       { key: 'unread', icon: <ReadOutlined />, label: t('cmd.goUnread'), run: () => setNav({ type: 'unread' }) },
-      { key: 'trash', icon: <InboxOutlined />, label: t('cmd.goTrash'), run: () => setNav({ type: 'trash' }) },
+      { key: 'trash', icon: <DeleteOutlined />, label: t('cmd.goTrash'), run: () => setNav({ type: 'trash' }) },
       { key: 'card', icon: <AppstoreOutlined />, label: t('cmd.toCard'), run: () => setView('card') },
-      { key: 'list', icon: <AppstoreOutlined />, label: t('cmd.toList'), run: () => setView('list') },
+      { key: 'list', icon: <UnorderedListOutlined />, label: t('cmd.toList'), run: () => setView('list') },
       { key: 'dark', icon: <BulbOutlined />, label: t('cmd.toggleTheme'), run: toggleDark },
-      { key: 'sync', icon: <SyncOutlined />, label: t('cmd.syncNow'), run: () => void runSync() },
+      { key: 'sync', icon: <SyncOutlined />, label: t('cmd.syncNow'), run: runSync },
       { key: 'stats', icon: <BarChartOutlined />, label: t('cmd.openStats'), run: onStats },
       { key: 'settings', icon: <SettingOutlined />, label: t('cmd.openSettings'), run: onSettings },
     ],
@@ -98,30 +94,43 @@ export default function CommandPalette({
     ...matchedBookmarks.map((b) => ({ type: 'bm' as const, id: b.id, title: b.title || b.url, url: b.url })),
   ];
 
-  const exec = (row: Row): void => {
-    if (row.type === 'action') row.cmd.run();
-    else {
-      select(row.id);
-      void visit(row.id);
+  useEffect(() => {
+    document.getElementById(`zc-cmd-option-${active}`)?.scrollIntoView({ block: 'nearest' });
+  }, [active]);
+
+  const exec = async (row: Row): Promise<void> => {
+    try {
+      if (row.type === 'action') {
+        onClose();
+        await row.cmd.run();
+      } else {
+        await select(row.id);
+        onOpenPreview();
+        onClose();
+        if (useStore.getState().nav.type !== 'trash') await visit(row.id);
+      }
+    } catch (error) {
+      message.error(cleanIpcError(error));
     }
-    onClose();
   };
 
   const onSearchEnter = (): void => {
     // 没有匹配项时，把输入作为全局搜索关键词
-    if (rows.length === 0 || (isSearch && filteredActions.length === 0 && matchedBookmarks.length === 0)) {
-      setQuery({ keyword: q });
+    if (rows.length === 0) {
+      void setQuery({ keyword: q }).catch((error) => message.error(cleanIpcError(error)));
       onClose();
       return;
     }
     const row = rows[active] ?? rows[0];
-    if (row) exec(row);
+    if (row) void exec(row);
   };
 
   return (
     <Modal
       open={open}
+      title={<span className="zc-visually-hidden">{lang === 'zh' ? '命令面板' : 'Command palette'}</span>}
       onCancel={onClose}
+      afterOpenChange={(visible) => { if (visible) inputRef.current?.focus(); }}
       footer={null}
       closable={false}
       className="zc-cmd"
@@ -132,6 +141,11 @@ export default function CommandPalette({
       <div style={{ padding: '12px 16px', borderBottom: '1px solid rgba(0,0,0,0.06)' }}>
         <Input
           ref={inputRef}
+          role="combobox"
+          aria-label={lang === 'zh' ? '搜索命令与收藏' : 'Search commands and bookmarks'}
+          aria-expanded={true}
+          aria-controls="zc-command-options"
+          aria-activedescendant={rows[active] ? `zc-cmd-option-${active}` : undefined}
           className="zc-cmd-input"
           variant="borderless"
           prefix={<SearchOutlined style={{ color: '#999' }} />}
@@ -142,6 +156,7 @@ export default function CommandPalette({
             setActive(0);
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === 'ArrowDown') {
               e.preventDefault();
               setActive((a) => Math.min(a + 1, Math.max(rows.length - 1, 0)));
@@ -155,7 +170,7 @@ export default function CommandPalette({
           }}
         />
       </div>
-      <div style={{ maxHeight: 380, overflowY: 'auto', padding: '6px 0' }}>
+      <div id="zc-command-options" role="listbox" aria-label={lang === 'zh' ? '命令与收藏' : 'Commands and bookmarks'} style={{ maxHeight: 380, overflowY: 'auto', padding: '6px 0' }}>
         {rows.length === 0 && (
           <div style={{ padding: 16, color: '#999' }}>{t('cmd.searchFor', { q })}</div>
         )}
@@ -164,7 +179,10 @@ export default function CommandPalette({
             key={row.type === 'action' ? `a-${row.cmd.key}` : `b-${row.id}`}
             className={`zc-cmd-item ${i === active ? 'active' : ''}`}
             onMouseEnter={() => setActive(i)}
-            onClick={() => exec(row)}
+            id={`zc-cmd-option-${i}`}
+            role="option"
+            aria-selected={i === active}
+            onClick={() => void exec(row)}
           >
             {row.type === 'action' ? (
               <>
@@ -174,7 +192,7 @@ export default function CommandPalette({
               </>
             ) : (
               <>
-                <ExportOutlined style={{ color: '#52c41a' }} />
+                <BookOutlined style={{ color: '#52c41a' }} />
                 <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {row.title}
                 </span>

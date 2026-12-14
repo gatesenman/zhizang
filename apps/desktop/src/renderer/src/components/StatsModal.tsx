@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Modal, Row, Col, Statistic, Card, List, Typography, Empty, Spin } from 'antd';
+import { Alert, Button, Modal, Row, Col, Statistic, Card, List, Typography, Empty, Spin, App as AntApp } from 'antd';
 import type { StatsOverview } from '@zhicang/shared';
-import { useStore } from '../store';
-import { domainOf } from '../util';
+import { cleanIpcError, domainOf } from '../util';
 import { useI18n } from '../i18n';
 
 // 简易热力图：最近 ~17 周
@@ -36,26 +35,36 @@ function Heatmap({ data }: { data: { date: string; count: number }[] }): React.R
   );
 }
 
-export default function StatsModal({ open, onClose }: { open: boolean; onClose: () => void }): React.ReactElement {
-  const { t } = useI18n();
+export default function StatsModal({ open, onClose, onOpenBookmark }: {
+  open: boolean;
+  onClose: () => void;
+  onOpenBookmark: (id: number) => Promise<void>;
+}): React.ReactElement {
+  const { t, lang } = useI18n();
+  const { message } = AntApp.useApp();
   const [data, setData] = useState<StatsOverview | null>(null);
   const [loading, setLoading] = useState(false);
-  const select = useStore((s) => s.select);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (open) {
-      setLoading(true);
-      window.api.stats
-        .overview()
-        .then((d: StatsOverview) => setData(d))
-        .finally(() => setLoading(false));
-    }
-  }, [open]);
+    if (!open) return;
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    void window.api.stats.overview()
+      .then((d: StatsOverview) => { if (!cancelled) setData(d); })
+      .catch((err: unknown) => { if (!cancelled) setError(cleanIpcError(err)); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [open, attempt]);
 
   return (
     <Modal title={t('stats.title')} open={open} onCancel={onClose} footer={null} width={760}>
-      {loading || !data ? (
-        <div style={{ textAlign: 'center', padding: 40 }}>
+      {error ? (
+        <Alert type="error" showIcon message={lang === 'zh' ? '统计加载失败' : 'Unable to load statistics'} description={error} action={<Button onClick={() => setAttempt((n) => n + 1)}>{t('preview.retry')}</Button>} />
+      ) : loading || !data ? (
+        <div role="status" aria-label={t('stats.title')} style={{ textAlign: 'center', padding: 40 }}>
           <Spin />
         </div>
       ) : (
@@ -99,16 +108,12 @@ export default function StatsModal({ open, onClose }: { open: boolean; onClose: 
                     size="small"
                     dataSource={data.topVisited}
                     renderItem={(b) => (
-                      <List.Item
-                        style={{ cursor: 'pointer' }}
-                        onClick={() => {
-                          void select(b.id);
-                          onClose();
-                        }}
-                      >
-                        <Typography.Text className="zc-truncate" style={{ maxWidth: 200 }}>
+                      <List.Item>
+                        <button type="button" className="zc-bookmark-title zc-truncate" title={b.title || domainOf(b.url)} onClick={() => {
+                          void onOpenBookmark(b.id).then(onClose).catch((err) => message.error(cleanIpcError(err)));
+                        }}>
                           {b.title || domainOf(b.url)}
-                        </Typography.Text>
+                        </button>
                         <Typography.Text type="secondary">{t('stats.visitsN', { n: b.visitCount })}</Typography.Text>
                       </List.Item>
                     )}

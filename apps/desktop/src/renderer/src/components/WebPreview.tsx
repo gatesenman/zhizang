@@ -14,10 +14,13 @@ import {
   SaveOutlined,
   CloseOutlined,
   MoreOutlined,
+  LinkOutlined,
+  EditOutlined,
+  UndoOutlined,
 } from '@ant-design/icons';
 import { App as AntApp } from 'antd';
 import { useStore } from '../store';
-import { tagColor, relativeTime } from '../util';
+import { cleanIpcError, tagColor, relativeTime } from '../util';
 import { useI18n, translate, getLang } from '../i18n';
 
 export default function WebPreview({ onClose }: { onClose?: () => void } = {}): React.ReactElement {
@@ -41,6 +44,7 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
   const [readerTheme, setReaderTheme] = useState<'default' | 'warm' | 'dark'>('default');
   const [saving, setSaving] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [expandedTags, setExpandedTags] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -149,10 +153,43 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
   };
 
   const reloadPage = (): void => {
-    setLoadError(null);
-    const wv = webviewRef.current as any;
-    if (wv?.reload) wv.reload();
+    if (loadError) setLoadError(null);
+    else (webviewRef.current as (HTMLElement & { reload(): void }) | null)?.reload();
   };
+  const copyLink = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(selected.url);
+      message.success(t('preview.linkCopied'));
+    } catch (error) { message.error(cleanIpcError(error)); }
+  };
+  const openInBrowser = (): void => {
+    void window.api.openExternal(selected.url).catch((error: unknown) => message.error(cleanIpcError(error)));
+  };
+
+  if (selected.deletedAt) {
+    return (
+      <div className="zc-detail-shell">
+        <div className="zc-detail-meta">
+          <div className="zc-detail-title">
+            <Typography.Text strong className="zc-truncate" title={selected.title || selected.url} style={{ flex: 1, minWidth: 0 }}>
+              {selected.title || selected.url}
+            </Typography.Text>
+            <Button type="text" icon={<CloseOutlined />} aria-label={t('preview.closeDetails')} title={t('preview.closeDetails')} onClick={onClose} />
+          </div>
+          <Typography.Paragraph copyable={{ text: selected.url }} style={{ overflowWrap: 'anywhere' }}>{selected.url}</Typography.Paragraph>
+          <Alert type="info" showIcon message={t('preview.restoreToEdit')} />
+          <Button style={{ marginTop: 8 }} type="primary" icon={<UndoOutlined />} loading={restoring} onClick={async () => {
+            setRestoring(true);
+            try {
+              await useStore.getState().restoreBookmarks([selected.id]);
+              message.success(t('bookmark.restored'));
+            } catch (error) { message.error(cleanIpcError(error)); }
+            finally { setRestoring(false); }
+          }}>{t('bookmark.restore')}</Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="zc-detail-shell">
@@ -162,27 +199,26 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
           <Typography.Text strong className="zc-truncate" title={selected.title || selected.url} style={{ flex: 1, minWidth: 0 }}>
             {selected.title || selected.url}
           </Typography.Text>
-          <Button type="text" icon={<CloseOutlined />} aria-label={lang === 'zh' ? '关闭详情' : 'Close details'} title={lang === 'zh' ? '关闭详情' : 'Close details'} onClick={onClose} />
+          <Button type="text" icon={<CloseOutlined />} aria-label={t('preview.closeDetails')} title={t('preview.closeDetails')} onClick={onClose} />
         </div>
         <div className="zc-detail-actions">
-          <Button loading={readerLoading} type={reader ? 'primary' : 'default'} icon={<FileTextOutlined />} onClick={() => (reader ? setReader(null) : void enterReader())}>{reader ? t('preview.back') : t('preview.readerMode')}</Button>
-          <Button type="text" icon={<ExportOutlined />} onClick={() => window.api.openExternal(selected.url)}>{lang === 'zh' ? '浏览器打开' : 'Open in browser'}</Button>
-          <Dropdown menu={{ items: [
+          <Button loading={readerLoading} icon={reader ? <ArrowLeftOutlined /> : <FileTextOutlined />} onClick={() => (reader ? setReader(null) : void enterReader())}>{reader ? t('preview.back') : t('preview.readerMode')}</Button>
+          <Button type="text" icon={<ExportOutlined />} onClick={openInBrowser}>{t('bookmark.openShort')}</Button>
+          <Button type="text" icon={<EditOutlined />} onClick={openEdit}>{t('preview.editTitle')}</Button>
+          <Dropdown trigger={['click']} autoFocus menu={{ items: [
             { key: 'copy', label: lang === 'zh' ? '复制引用与笔记' : 'Copy citation & notes' },
             { key: 'star', label: selected.favorite ? t('preview.unstar') : t('preview.star') },
             { key: 'read', label: selected.readState === 'read' ? t('preview.markUnread') : t('preview.markRead') },
             { type: 'divider' },
-            { key: 'edit', label: t('preview.editTip') },
             { key: 'archive', label: t('preview.archiveTip'), disabled: archiving },
             { key: 'reenrich', label: t('preview.reenrichTip') },
           ], onClick: ({ key }) => {
             if (key === 'copy') navigator.clipboard.writeText(bookmarkMarkdown({ ...selected, notes: draftNotesFor(selected.id, selected.notes || '') })).then(() => message.success(lang === 'zh' ? '已复制 Markdown 引用与当前笔记' : 'Citation and current notes copied'), () => message.error(lang === 'zh' ? '复制失败，请手动复制链接' : 'Could not copy. Please copy the link manually.'));
-            if (key === 'star') void toggleFavorite(selected);
-            if (key === 'read') void toggleRead(selected);
-            if (key === 'edit') openEdit();
+            if (key === 'star') void toggleFavorite(selected).catch((error) => message.error(cleanIpcError(error)));
+            if (key === 'read') void toggleRead(selected).catch((error) => message.error(cleanIpcError(error)));
             if (key === 'archive') void doArchive();
             if (key === 'reenrich') void window.api.bookmarks.reenrich(selected.id).then(() => message.info(t('preview.queuedAi')), () => message.error(t('preview.readerFailed')));
-          } }}><Button type="text" icon={<MoreOutlined />} aria-label={lang === 'zh' ? '更多收藏操作' : 'More bookmark actions'} /></Dropdown>
+          } }}><Button type="text" icon={<MoreOutlined />} aria-haspopup="menu" aria-label={t('bookmark.moreActions')} title={t('bookmark.moreActions')} /></Dropdown>
         </div>
         {selected.description && (
           <Typography.Paragraph type="secondary" ellipsis={{ rows: 2 }} style={{ fontSize: 12, margin: '6px 0 0' }}>
@@ -207,16 +243,15 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
 
       {/* 地址栏 */}
       <div className="zc-addr">
-        {reader ? (
-          <Button size="small" type="text" icon={<ArrowLeftOutlined />} onClick={() => setReader(null)}>
-            {t('preview.back')}
-          </Button>
-        ) : (
-          <Tooltip title={t('preview.refresh')}>
-            <Button size="small" type="text" icon={<ReloadOutlined />} onClick={reloadPage} />
+        {!reader && (
+          <Tooltip title={t('preview.refresh')} trigger={['hover', 'focus']}>
+            <Button size="small" type="text" icon={<ReloadOutlined />} aria-label={t('preview.refresh')} disabled={loadingPage || readerLoading} onClick={reloadPage} />
           </Tooltip>
         )}
         <span className="zc-addr-url" title={selected.url}>{selected.url}</span>
+        <Tooltip title={t('preview.copyLink')} trigger={['hover', 'focus']}>
+          <Button size="small" type="text" icon={<LinkOutlined />} aria-label={t('preview.copyLink')} onClick={copyLink} />
+        </Tooltip>
         {selected.hasSnapshot && <Tooltip title={t('preview.hasSnapshot')}><SaveOutlined style={{ color: '#52c41a' }} /></Tooltip>}
       </div>
       {selected.status === 'dead' && !reader && (
@@ -267,7 +302,7 @@ export default function WebPreview({ onClose }: { onClose?: () => void } = {}): 
               <Button icon={<ReloadOutlined />} onClick={reloadPage}>
                 {t('preview.retry')}
               </Button>
-              <Button type="primary" icon={<ExportOutlined />} onClick={() => window.api.openExternal(selected.url)}>
+              <Button type="primary" icon={<ExportOutlined />} onClick={openInBrowser}>
                 {t('preview.openInBrowser')}
               </Button>
               <Button icon={<ReadOutlined />} onClick={() => void enterReader()}>

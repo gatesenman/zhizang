@@ -3,6 +3,7 @@ import { Modal, Input, Select, Form, InputNumber, App as AntApp } from 'antd';
 import type { SmartFolderRule } from '@zhicang/shared';
 import { useStore } from '../store';
 import { useI18n } from '../i18n';
+import { cleanIpcError } from '../util';
 
 export default function SmartFolderModal({ open, onClose }: { open: boolean; onClose: () => void }): React.ReactElement {
   const { message } = AntApp.useApp();
@@ -11,25 +12,30 @@ export default function SmartFolderModal({ open, onClose }: { open: boolean; onC
   const loadSmartFolders = useStore((s) => s.loadSmartFolders);
   const [name, setName] = useState('');
   const [rule, setRule] = useState<SmartFolderRule>({});
+  const [saving, setSaving] = useState(false);
 
   const submit = async (): Promise<void> => {
-    if (!name.trim()) {
-      message.warning(t('smart.enterName'));
-      return;
+    if (!name.trim() || saving) return;
+    setSaving(true);
+    try {
+      await window.api.smart.create(name.trim(), rule, '#722ed1');
+      await loadSmartFolders();
+      message.success(t('smart.created'));
+      onClose();
+    } catch (error) {
+      message.error(cleanIpcError(error));
+    } finally {
+      setSaving(false);
     }
-    await window.api.smart.create(name.trim(), rule, '#722ed1');
-    await loadSmartFolders();
-    message.success(t('smart.created'));
-    setName('');
-    setRule({});
-    onClose();
   };
 
   return (
-    <Modal title={t('smart.title')} open={open} onOk={submit} onCancel={onClose} okText={t('common.create')} cancelText={t('common.cancel')}>
+    <Modal title={t('smart.title')} open={open} onOk={submit} onCancel={onClose} okText={t('common.create')} cancelText={t('common.cancel')}
+      confirmLoading={saving} okButtonProps={{ disabled: !name.trim() }} cancelButtonProps={{ disabled: saving }}
+      closable={!saving} keyboard={!saving} maskClosable={false}>
       <Form layout="vertical">
         <Form.Item label={t('smart.nameLabel')}>
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('smart.namePlaceholder')} />
+          <Input aria-label={t('smart.nameLabel')} value={name} onChange={(e) => setName(e.target.value)} placeholder={t('smart.namePlaceholder')} />
         </Form.Item>
         <Form.Item label={t('smart.keywordLabel')}>
           <Input

@@ -69,6 +69,7 @@ interface State {
   visit: (id: number) => Promise<void>;
   addBookmark: (input: { url: string; title?: string; categoryId?: number | null; tags?: string[]; restoreTrashed?: boolean }) => Promise<{ duplicate: boolean; trashed?: boolean; restored?: boolean; id?: number }>;
   removeBookmark: (id: number) => Promise<void>;
+  restoreBookmarks: (ids: number[]) => Promise<void>;
   applyUpdatedBookmark: (b: Bookmark) => void;
   setAiStatus: (s: AiStatus) => void;
 
@@ -333,12 +334,15 @@ export const useStore = create<State>((set, get) => ({
     set({ selectedIds: [], selectedId: null, selected: null, undoableTrashIds: leftover.length ? leftover : null });
     await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
   },
-  restoreSelected: async () => {
-    const ids = get().selectedIds;
+  restoreSelected: () => get().restoreBookmarks(get().selectedIds),
+  restoreBookmarks: async (ids) => {
     if (!ids.length) return;
-    const leftover = (get().undoableTrashIds ?? []).filter((id) => !ids.includes(id));
     await window.api.bookmarks.restore(ids);
-    set({ selectedIds: [], selectedId: null, selected: null, undoableTrashIds: leftover.length ? leftover : null });
+    const restored = new Set(ids);
+    const { selectedId, selectedIds, undoableTrashIds } = get();
+    const leftover = (undoableTrashIds ?? []).filter((id) => !restored.has(id));
+    set({ selectedIds: selectedIds.filter((id) => !restored.has(id)), undoableTrashIds: leftover.length ? leftover : null });
+    if (selectedId != null && restored.has(selectedId)) await get().select(null);
     await Promise.all([get().loadBookmarks(), get().refreshSidebarCounts()]);
   },
   moveSelected: async (categoryId) => {

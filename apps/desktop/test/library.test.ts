@@ -77,7 +77,35 @@ test('无 Key 助手：中文自然问法命中真实引用，无命中不得冒
   const empty = await askBookmarks('木星探测器资料', config);
   assert.equal(empty.refs.length, 0);
   assert.match(empty.answer, /没有找到/);
+  const deleted = createBookmark({ url: 'https://example.test/deleted-recently' });
+  trashBookmarks([deleted.id]);
+  for (const question of ['最近加的收藏有哪些？', 'What did I add recently?']) {
+    const recent = await askBookmarks(question, config);
+    assert.ok(recent.refs.some((x) => x.url === 'https://example.test/design'));
+    assert.ok(!recent.refs.some((x) => x.id === deleted.id));
+  }
   await assert.rejects(() => askBookmarks('', config), /请输入/);
+});
+
+test('最近收藏限定为过去 7 天，并限制引用数量', async () => {
+  const db = getDb();
+  db.exec('SAVEPOINT assistant_recent_test');
+  try {
+    const oldTimestamp = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    db.prepare('UPDATE bookmarks SET created_at = ?').run(oldTimestamp);
+    const empty = await askBookmarks('What did I add recently?', config);
+    assert.deepEqual(empty.refs, []);
+    const fresh = new Set<number>();
+    for (let i = 0; i < 9; i++) {
+      fresh.add(createBookmark({ url: `https://example.test/new-assistant-fixture/${i}` }).id);
+    }
+    const recent = await askBookmarks('What did I add recently?', config);
+    assert.equal(recent.refs.length, 8);
+    assert.ok(recent.refs.every(({ id }) => fresh.has(id)));
+    assert.match(recent.answer, /saved 9 bookmarks/);
+  } finally {
+    db.exec('ROLLBACK TO assistant_recent_test; RELEASE assistant_recent_test');
+  }
 });
 
 test('真实持久化：重开数据库保留笔记、访问、离线存档、智能目录', () => {
