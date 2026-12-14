@@ -5,6 +5,14 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      sign_macos:
+        description: Sign and notarize the macOS build with the publisher's Developer ID
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -41,8 +49,31 @@ jobs:
       - name: Verify reviewed NSIS security template
         run: node scripts/assert-windows-packaging.mjs
 
-      - name: Build & package desktop
-        run: pnpm --filter @zhicang/desktop exec electron-vite build && pnpm --filter @zhicang/desktop exec electron-builder ${{ matrix.target }} --publish never
+      - name: Compile desktop
+        run: pnpm --filter @zhicang/desktop exec electron-vite build
+
+      - name: Package desktop preview
+        if: runner.os != 'macOS' || !inputs.sign_macos
+        run: pnpm --filter @zhicang/desktop exec electron-builder ${{ matrix.target }} --publish never
+
+      - name: Build signed macOS disk image
+        if: runner.os == 'macOS' && inputs.sign_macos
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.MACOS_APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.MACOS_APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.MACOS_APPLE_TEAM_ID }}
+        run: |
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z ${!name} ]]; then
+              echo "::error::Missing signing configuration for $name"
+              exit 1
+            fi
+          done
+          pnpm --filter @zhicang/desktop exec electron-builder ${{ matrix.target }} --publish never \
+            --config.forceCodeSigning=true --config.dmg.sign=true --config.dmg.writeUpdateInfo=false
 
       - name: Smoke packaged Windows Electron and persistent native SQLite
         if: runner.os == 'Windows'
@@ -50,6 +81,9 @@ jobs:
 
       - name: Verify macOS disk image and app architecture
         if: runner.os == 'macOS'
+        shell: bash
+        env:
+          SIGN_MACOS: ${{ inputs.sign_macos }}
         run: |
           version=$(node -p "require('./apps/desktop/package.json').version")
           dmg="apps/desktop/release/ZhiCang-$version-arm64.dmg"
@@ -60,11 +94,39 @@ jobs:
           app="$mount_dir/ZhiCang.app"
           test "$(lipo -archs "$app/Contents/MacOS/ZhiCang")" = arm64
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$version"
+          if [[ "$SIGN_MACOS" == true ]]; then
+            codesign --verify --deep --strict "$app"
+            codesign --display --verbose=3 "$app" 2>&1 | grep '^Authority=Developer ID Application: '
+            codesign --verify --strict "$dmg"
+            codesign --display --verbose=3 "$dmg" 2>&1 | grep '^Authority=Developer ID Application: '
+            xcrun stapler validate "$app"
+          fi
+
+      - name: Notarize and verify the signed macOS disk image
+        if: runner.os == 'macOS' && inputs.sign_macos
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.MACOS_APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.MACOS_APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.MACOS_APPLE_TEAM_ID }}
+        run: |
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          dmg="apps/desktop/release/ZhiCang-$version-arm64.dmg"
+          xcrun notarytool submit "$dmg" --wait --output-format json \
+            --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            > "$RUNNER_TEMP/zhicang-notary-result.json"
+          node -e 'const result = require(process.argv[1]); if (result.status !== "Accepted") throw new Error("DMG notarization " + result.status + " (" + result.id + ")");' \
+            "$RUNNER_TEMP/zhicang-notary-result.json"
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          hdiutil verify "$dmg"
+          codesign --verify --strict "$dmg"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
 
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
-          name: zhicang-${{ matrix.os }}
+          name: zhicang-${{ matrix.os }}${{ runner.os == 'macOS' && inputs.sign_macos && '-signed' || '' }}
           path: |
             apps/desktop/release/*.zip
             apps/desktop/release/*.exe
